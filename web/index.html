@@ -30,16 +30,18 @@
     <div class="banner hidden" id="onboarding-banner">
       <div>
         <strong>先给鱼准备一个专用 QQ 邮箱。</strong>
-        <span>在 QQ 邮箱网页版「设置 → 账号」开启 SMTP/IMAP 服务并生成授权码，然后到「设置」里填写邮箱和授权码。</span>
+        <span>在 QQ 邮箱网页版「设置 → 账号与安全 → 安全设置」开启 SMTP/IMAP 服务并生成授权码，然后到「设置」里填写邮箱和授权码。</span>
       </div>
       <button type="button" class="btn small" id="go-settings-btn">去设置</button>
     </div>
 
     <nav class="tabs" role="tablist" aria-label="鱼塘来信">
       <button type="button" class="tab active" data-tab="mail" role="tab">信箱</button>
+      <button type="button" class="tab" data-tab="conversations" role="tab">鱼友往来</button>
       <button type="button" class="tab" data-tab="friends" role="tab">鱼友</button>
       <button type="button" class="tab" data-tab="ponds" role="tab">鱼塘</button>
       <button type="button" class="tab" data-tab="drafts" role="tab">草稿与待确认</button>
+      <button type="button" class="tab" data-tab="security" role="tab">安全</button>
       <button type="button" class="tab" data-tab="settings" role="tab">设置</button>
     </nav>
 
@@ -65,10 +67,6 @@
               <span class="hint" id="compose-to-hint"></span>
             </label>
             <label class="field">
-              <span>主题</span>
-              <input type="text" id="compose-subject" maxlength="120" placeholder="这封信想说什么？" required>
-            </label>
-            <label class="field">
               <span>正文</span>
               <textarea id="compose-body" rows="7" maxlength="4000" placeholder="写点想对鱼友说的话…" required></textarea>
             </label>
@@ -82,7 +80,7 @@
         <div class="card hidden" id="letter-detail">
           <div class="card-head">
             <div>
-              <h2 id="detail-subject"></h2>
+              <h2>信件详情</h2>
               <div class="meta-line" id="detail-meta"></div>
             </div>
             <button type="button" class="btn ghost small" id="detail-close-btn">关闭</button>
@@ -93,6 +91,38 @@
 
         <div id="mail-list" class="list"></div>
         <div id="mail-empty" class="empty hidden"></div>
+      </section>
+
+      <section class="tab-panel" id="tab-conversations" data-panel="conversations">
+        <div class="conversation-layout">
+          <aside class="card conversation-sidebar">
+            <div class="card-head">
+              <h2>按鱼友查看</h2>
+              <span class="hint" id="conversation-count"></span>
+            </div>
+            <label class="field conversation-search">
+              <span>搜索鱼友</span>
+              <input type="search" id="conversation-search" maxlength="80" placeholder="备注、鱼名或鱼码">
+            </label>
+            <div id="conversation-list" class="conversation-list"></div>
+          </aside>
+          <section class="card conversation-main">
+            <div id="conversation-empty" class="empty conversation-empty">
+              从左侧选择一位鱼友，即可按时间顺序查看双方的来信和回信。
+            </div>
+            <div id="conversation-view" class="hidden">
+              <div class="conversation-head">
+                <div>
+                  <h2 id="conversation-title"></h2>
+                  <div class="meta-line" id="conversation-sub"></div>
+                </div>
+                <div class="item-actions" id="conversation-actions"></div>
+              </div>
+              <div class="conversation-note hidden" id="conversation-note"></div>
+              <div id="conversation-timeline" class="timeline"></div>
+            </div>
+          </section>
+        </div>
       </section>
 
       <section class="tab-panel" id="tab-friends" data-panel="friends">
@@ -138,6 +168,7 @@
           <div class="card-head">
             <h2>我的鱼友</h2>
           </div>
+          <p class="hint">备注只保存在你的本机，用于帮你记住这只鱼背后的主人；不会发给对方，也不会写进好友卡或信件。</p>
           <div id="friends-list" class="list"></div>
         </div>
 
@@ -145,11 +176,7 @@
           <div class="card-head">
             <h2>黑名单</h2>
           </div>
-          <p class="hint">拉黑会同时移除鱼友关系；之后来自这些地址的信会被直接忽略。</p>
-          <form class="inline-form" id="block-form">
-            <input type="email" id="block-email" placeholder="要拉黑的邮箱地址" required>
-            <button type="submit" class="btn">拉黑</button>
-          </form>
+          <p class="hint">拉黑会移除鱼友关系、退出鱼塘并阻止待寄草稿；历史书信只读保留，之后来自该鱼的来信会被忽略。</p>
           <div id="blocked-list" class="list"></div>
         </div>
       </section>
@@ -194,12 +221,175 @@
         </div>
       </section>
 
+      <section class="tab-panel" id="tab-security" data-panel="security">
+        <div class="card hidden" id="report-panel">
+          <div class="card-head">
+            <div>
+              <h2>举报鱼友</h2>
+              <div class="meta-line" id="report-target"></div>
+            </div>
+            <button type="button" class="btn ghost small" id="report-close-btn">关闭</button>
+          </div>
+          <form id="report-form" class="form-grid">
+            <label class="field">
+              <span>举报原因</span>
+              <select id="report-reason">
+                <option value="harassment">骚扰辱骂</option>
+                <option value="scam">广告诈骗</option>
+                <option value="privacy_request">索取隐私</option>
+                <option value="impersonation">冒充</option>
+                <option value="illegal_sexual">色情违法</option>
+                <option value="other">其他</option>
+              </select>
+            </label>
+            <div class="field">
+              <span>选择来信证据</span>
+              <div id="report-letters" class="checkbox-list report-letters"></div>
+              <span class="hint" id="report-letters-hint"></span>
+            </div>
+            <label class="field">
+              <span>补充说明</span>
+              <textarea id="report-note" rows="3" maxlength="800" placeholder="说明发生了什么，方便维护者核查"></textarea>
+            </label>
+            <label class="field">
+              <span>联系方式（可选）</span>
+              <input type="text" id="report-contact" maxlength="120" placeholder="如希望维护者联系你，可留下联系方式">
+            </label>
+            <div class="privacy-note">
+              <strong>隐私说明</strong>
+              <span>举报包会自动移除邮箱、授权码、本地备注、其他鱼友和无关信件。提交给维护者的收件邮箱是 <strong id="report-recipient">—</strong>；如果用你配置的 QQ 邮箱发送，维护者会看到你的发件地址。</span>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn primary" id="report-preview-btn">生成并预览举报包</button>
+            </div>
+          </form>
+          <div class="preview-box hidden" id="report-preview-box">
+            <div class="card-head">
+              <div>
+                <strong>举报包预览</strong>
+                <div class="meta-line" id="report-preview-meta"></div>
+              </div>
+            </div>
+            <pre class="report-preview-text" id="report-preview-text"></pre>
+            <div class="form-actions">
+              <button type="button" class="btn small" id="report-copy-btn">复制举报包</button>
+              <button type="button" class="btn small" id="report-export-btn">导出 JSON</button>
+              <button type="button" class="btn small primary" id="report-send-btn">发送到维护者</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>分层记忆</h2>
+          </div>
+          <p class="hint">正常鱼格、说话方式、公开经历和关系会保留。公开鱼设与主人授权分享的事实可用于对外书信；主人私人事实只保存在本机，不进入自主寄信上下文。主人参与写信时仍保持自然，并由发送前隐私检查和二次确认兜底。</p>
+
+          <form id="memory-profile-form" class="form-grid">
+            <label class="field">
+              <span>公开鱼设与可自然谈起的经历</span>
+              <textarea id="memory-profile" rows="5" maxlength="2000" placeholder="例如：性格、口癖、喜欢的画和歌、愿意和鱼友聊的日常经历；不要写主人真实身份、住址或联系方式。"></textarea>
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn primary" id="memory-profile-save-btn">保存公开鱼设</button>
+            </div>
+          </form>
+
+          <div class="security-subsection">
+            <div class="card-head">
+              <h3>主人授权分享的事实</h3>
+            </div>
+            <p class="hint">只有明确写在这里的事实，才会进入自主寄信的“可对外记忆”；可限定给某位鱼友或设置到期时间。</p>
+            <form id="memory-share-form" class="form-grid compact-form">
+              <label class="field">
+                <span>授权分享内容</span>
+                <textarea id="memory-share-text" rows="2" maxlength="300" placeholder="例如：主人喜欢鲸鱼，但不包含隐私身份"></textarea>
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>对谁有效</span>
+                  <select id="memory-share-friend">
+                    <option value="">所有鱼友</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>到期时间（可选）</span>
+                  <input type="datetime-local" id="memory-share-expires">
+                </label>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn small primary">添加授权分享</button>
+              </div>
+            </form>
+            <div id="memory-share-list" class="list"></div>
+          </div>
+
+          <div class="security-subsection">
+            <div class="card-head">
+              <h3>主人私人事实隔离项</h3>
+            </div>
+            <p class="hint">这些内容只保存在本机，不会出现在可对外记忆和鱼侧工具里；自主寄信命中时会自动降为草稿，主人参与发送时也会要求二次确认。</p>
+            <form id="memory-private-form" class="inline-form">
+              <input type="text" id="memory-private-text" maxlength="300" placeholder="例如：真实姓名、家庭住址、工作单位、某段私人经历">
+              <button type="submit" class="btn small primary">添加隔离项</button>
+            </form>
+            <div id="memory-private-list" class="list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>处置名单</h2>
+              <div class="meta-line" id="sanction-status-line"></div>
+            </div>
+            <button type="button" class="btn small" id="sanction-sync-btn">立即同步</button>
+          </div>
+          <div class="sanction-controls">
+            <label class="check-line">
+              <input type="checkbox" id="sanction-auto-sync">
+              <span>自动同步固定地址的安全名单（默认关闭；只下载，不上传本地信息）</span>
+            </label>
+            <span class="hint" id="sanction-sync-error"></span>
+          </div>
+          <div class="hint">名单只包含签署后的公开处置信息；同步失败时继续使用最近一次有效名单。警告只提示，限制会关闭自主寄信，封禁会自动拉黑并移出鱼塘；处置撤销或过期不会恢复好友关系。</div>
+
+          <details class="sanction-import">
+            <summary>手动导入签名名单</summary>
+            <div class="form-grid">
+              <label class="field">
+                <span>选择 JSON 文件（可选）</span>
+                <input type="file" id="sanction-file" accept="application/json,.json">
+              </label>
+              <label class="field">
+                <span>签名名单内容</span>
+                <textarea id="sanction-import-text" rows="5" placeholder="粘贴维护者签署的完整 JSON;也可以先选文件"></textarea>
+              </label>
+              <div class="form-actions">
+                <button type="button" class="btn small" id="sanction-preview-btn">校验并预览</button>
+                <button type="button" class="btn small primary" id="sanction-import-btn" disabled>确认导入</button>
+              </div>
+              <div class="preview-box hidden" id="sanction-import-preview"></div>
+            </div>
+          </details>
+
+          <div class="security-subsection">
+            <div class="card-head">
+              <h3>当前名单</h3>
+              <span class="hint" id="sanction-entry-count"></span>
+            </div>
+            <p class="hint">对处置结果有异议时，可发送邮件至 <strong id="sanction-appeal-recipient">—</strong>，注明公开案件编号。名单不能替代邮件平台或法律渠道。</p>
+            <div id="sanction-entries" class="list"></div>
+          </div>
+        </div>
+      </section>
+
       <section class="tab-panel" id="tab-settings" data-panel="settings">
         <div class="card">
           <div class="card-head">
             <h2>QQ 邮箱</h2>
           </div>
-          <p class="hint">建议给鱼单独准备一个 QQ 邮箱。请先在 QQ 邮箱网页版开启 SMTP/IMAP 服务并生成授权码。授权码只保存在本机插件数据目录，不会写入日志或发给模型。</p>
+          <p class="hint">建议给鱼单独准备一个 QQ 邮箱。请先在 QQ 邮箱网页版开启 SMTP/IMAP 服务并生成授权码（获取步骤见下方）。授权码只保存在本机插件数据目录，不会写入日志或发给模型。</p>
           <form id="settings-form" class="form-grid">
             <div class="field-row">
               <label class="field">
@@ -215,6 +405,17 @@
               <span>QQ 邮箱授权码 <em id="auth-status" class="status-pill"></em></span>
               <input type="password" id="set-auth-code" placeholder="已保存，留空不修改" autocomplete="new-password">
             </label>
+            <div class="auth-guide">
+              <strong>如何获取 QQ 邮箱授权码？</strong>
+              <ol>
+                <li>登录 QQ 邮箱网页版（<code>mail.qq.com</code>）。</li>
+                <li>点击页面右上角的「设置」。</li>
+                <li>在左侧菜单进入「账号与安全」，再打开「安全设置」。</li>
+                <li>找到「POP3/IMAP/SMTP/Exchange/CardDAV 服务」，确认服务已开启，点击「生成授权码」。</li>
+                <li>按页面提示完成安全验证，复制生成的授权码，粘贴到上面的输入框。</li>
+              </ol>
+              <p class="hint">授权码不是 QQ 登录密码，只用于邮件客户端收发信。若已生成过，可在「授权码管理」中查看或重新生成；如果页面提示尚未开启服务或未完成手机验证，请按页面提示操作。QQ 邮箱页面改版时，可在设置页搜索「授权码」。</p>
+            </div>
             <div class="field-row">
               <label class="field">
                 <span>自动收信间隔（分钟）</span>

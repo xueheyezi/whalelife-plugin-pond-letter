@@ -14,5 +14,5 @@
       "undici": ["./node_modules/undici/types/index.d.ts"]
     }
   },
-  "include": ["index.ts", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.mjs"]
+  "include": ["index.ts", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "scripts/**/*.mjs"]
 }

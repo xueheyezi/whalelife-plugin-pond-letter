@@ -82,12 +82,16 @@ export class MemoryTransport implements MailTransport {
   failNextFetch: Error | null = null;
   pageSize = 50;
   verifyCalls = 0;
+  sendDelayMs = 0;
 
   async verify(_credentials: MailCredentials): Promise<void> {
     this.verifyCalls++;
   }
 
   async send(_credentials: MailCredentials, mail: OutgoingMail): Promise<{ messageId: string }> {
+    if (this.sendDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.sendDelayMs));
+    }
     if (this.failNextSend) {
       const error = this.failNextSend;
       this.failNextSend = null;

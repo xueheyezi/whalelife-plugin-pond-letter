@@ -9,7 +9,7 @@ import type { Context } from "whalelife";
 import type { PondService } from "./service.ts";
 
 const BASE = "/plugins/pond-letter/";
-const MAX_JSON_BYTES = 64 * 1024;
+const MAX_JSON_BYTES = 600 * 1024;
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {
   if (res.writableEnded) return;
@@ -119,7 +119,7 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
   };
 
   get("state", async (_req, res) => {
-    sendJson(res, 200, { ok: true, state: await service.publicState() });
+    sendJson(res, 200, { ok: true, state: await service.ownerState() });
   });
 
   api("settings", async (req, res) => {
@@ -144,7 +144,7 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
 
   api("poll", async (_req, res) => {
     const result = await service.pollNow();
-    sendJson(res, 200, { ok: true, received: result.received, processed: result.processed, state: await service.publicState() });
+    sendJson(res, 200, { ok: true, received: result.received, processed: result.processed, state: await service.ownerState() });
   });
 
   api("friend-card-preview", async (req, res) => {
@@ -178,8 +178,13 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
       const value = body.value === null ? null : body.value === true ? true : body.value === false ? false : undefined;
       if (value === undefined) throw new Error("自主发送设置无效");
       sendJson(res, 200, { ok: true, state: await service.setFriendAutoSend(code, value) });
+    } else if (action === "remark") {
+      if (typeof body.remark !== "string") throw new Error("备注必须是文字");
+      sendJson(res, 200, { ok: true, state: await service.setFriendRemark(code, body.remark) });
     } else if (action === "remove") {
       sendJson(res, 200, { ok: true, state: await service.removeFriend(code) });
+    } else if (action === "block") {
+      sendJson(res, 200, { ok: true, state: await service.blockFriend(code) });
     } else {
       throw new Error("未知的鱼友操作");
     }
@@ -193,12 +198,107 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
 
   api("block", async (req, res) => {
     const body = await readJson(req);
-    sendJson(res, 200, { ok: true, state: await service.block(String(body.email ?? "")) });
+    if (typeof body.code === "string" && body.code.trim()) {
+      sendJson(res, 200, { ok: true, state: await service.blockFriend(body.code) });
+    } else {
+      sendJson(res, 200, { ok: true, state: await service.block(String(body.email ?? "")) });
+    }
   });
 
   api("unblock", async (req, res) => {
     const body = await readJson(req);
-    sendJson(res, 200, { ok: true, state: await service.unblock(String(body.email ?? "")) });
+    sendJson(res, 200, {
+      ok: true,
+      state: await service.unblock(String(body.code ?? body.email ?? body.identifier ?? "")),
+    });
+  });
+
+  api("memory-profile", async (req, res) => {
+    const body = await readJson(req);
+    sendJson(res, 200, {
+      ok: true,
+      state: await service.updateOutwardProfile(String(body.value ?? "")),
+    });
+  });
+
+  api("memory-share", async (req, res) => {
+    const body = await readJson(req);
+    const action = String(body.action ?? "");
+    if (action === "add") {
+      sendJson(res, 200, {
+        ok: true,
+        state: await service.addShareFact({
+          text: String(body.text ?? ""),
+          friendCode: typeof body.friendCode === "string" && body.friendCode ? body.friendCode : undefined,
+          expiresAt: typeof body.expiresAt === "string" && body.expiresAt ? body.expiresAt : undefined,
+        }),
+      });
+    } else if (action === "remove") {
+      sendJson(res, 200, {
+        ok: true,
+        state: await service.removeShareFact(String(body.id ?? "")),
+      });
+    } else {
+      throw new Error("未知的记忆操作");
+    }
+  });
+
+  api("memory-private", async (req, res) => {
+    const body = await readJson(req);
+    const action = String(body.action ?? "");
+    if (action === "add") {
+      sendJson(res, 200, { ok: true, state: await service.addPrivateFact(String(body.text ?? "")) });
+    } else if (action === "remove") {
+      sendJson(res, 200, { ok: true, state: await service.removePrivateFact(String(body.id ?? "")) });
+    } else {
+      throw new Error("未知的记忆操作");
+    }
+  });
+
+  api("report-preview", async (req, res) => {
+    const body = await readJson(req);
+    const result = await service.previewReport({
+      code: String(body.code ?? ""),
+      reason: String(body.reason ?? "") as any,
+      letterIds: Array.isArray(body.letterIds) ? body.letterIds.map(String) : undefined,
+      note: typeof body.note === "string" ? body.note : undefined,
+      contact: typeof body.contact === "string" ? body.contact : undefined,
+    });
+    sendJson(res, 200, { ok: true, ...result });
+  });
+
+  api("report-send", async (req, res) => {
+    const body = await readJson(req);
+    const result = await service.sendPreparedReport(String(body.bundleText ?? ""));
+    sendJson(res, 200, {
+      ok: true,
+      ...result,
+      state: await service.ownerState(),
+    });
+  });
+
+  api("sanctions-preview", async (req, res) => {
+    const body = await readJson(req);
+    sendJson(res, 200, { ok: true, preview: await service.previewSanctionImport(body.payload) });
+  });
+
+  api("sanctions-import", async (req, res) => {
+    const body = await readJson(req);
+    sendJson(res, 200, { ok: true, state: await service.importSanctionList(body.payload) });
+  });
+
+  api("sanctions-sync", async (_req, res) => {
+    const result = await service.syncSanctions();
+    sendJson(res, 200, { ok: true, ...result, state: await service.ownerState() });
+  });
+
+  api("sanctions-auto-sync", async (req, res) => {
+    const body = await readJson(req);
+    if (typeof body.value !== "boolean") throw new Error("自动同步设置无效");
+    sendJson(res, 200, {
+      ok: true,
+      state: await service.setSanctionAutoSync(body.value),
+    });
   });
 
   api("ponds", async (req, res) => {
@@ -224,6 +324,13 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
     sendJson(res, 200, { ok: true, letter });
   });
 
+  get("conversation", async (req, res) => {
+    const code = queryParam(req, "code");
+    const markRead = queryParam(req, "markRead") !== "0";
+    const conversation = await service.readConversation(code, { markRead });
+    sendJson(res, 200, { ok: true, conversation, state: await service.ownerState() });
+  });
+
   api("letters-send", async (req, res) => {
     const body = await readJson(req);
     const toType = body.toType === "pond" ? "pond" : body.toType === "members" ? "members" : "friend";
@@ -233,10 +340,11 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
       subject: String(body.subject ?? ""),
       body: String(body.body ?? ""),
       replyTo: typeof body.replyTo === "string" && body.replyTo ? body.replyTo : undefined,
+      confirmPrivate: body.confirmPrivate === true,
     });
     sendJson(res, 200, {
       ok: true,
-      state: await service.publicState(),
+      state: await service.ownerState(),
       sent: result.sent,
       failed: result.failed,
       errors: result.errors,
@@ -248,10 +356,9 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
     const id = String(body.id ?? "");
     if (!id) throw new Error("缺少草稿编号");
     await service.updateDraft(id, {
-      subject: typeof body.subject === "string" ? body.subject : undefined,
       body: typeof body.body === "string" ? body.body : undefined,
     });
-    sendJson(res, 200, { ok: true, state: await service.publicState() });
+    sendJson(res, 200, { ok: true, state: await service.ownerState() });
   });
 
   api("draft-decide", async (req, res) => {
@@ -260,10 +367,14 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
     if (!id) throw new Error("缺少草稿编号");
     const note = typeof body.note === "string" ? body.note : undefined;
     let result = null;
-    if (body.action === "approve") result = await service.approveDraft(id, note, "owner");
+    if (body.action === "approve") {
+      result = await service.approveDraft(id, note, "owner", {
+        confirmPrivate: body.confirmPrivate === true,
+      });
+    }
     else if (body.action === "reject") await service.rejectDraft(id, note, "owner");
     else throw new Error("未知的草稿操作");
-    sendJson(res, 200, { ok: true, result, state: await service.publicState() });
+    sendJson(res, 200, { ok: true, result, state: await service.ownerState() });
   });
 
   api("draft-recover", async (req, res) => {
@@ -274,7 +385,7 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
     if (!outcome) throw new Error("恢复结果只能是 sent 或 pending");
     const note = typeof body.note === "string" ? body.note.slice(0, 200) : undefined;
     await service.recoverSendingDraft(id, outcome, note);
-    sendJson(res, 200, { ok: true, state: await service.publicState() });
+    sendJson(res, 200, { ok: true, state: await service.ownerState() });
   });
 
   api("ask-fish", async (req, res) => {

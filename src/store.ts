@@ -4,12 +4,25 @@
  */
 
 import type { Context } from "whalelife";
-import { defaultSettings, defaultWakeSettings, emptyState } from "./types.ts";
-import type { Identity, Settings, State, WakeSettings } from "./types.ts";
+import { validateSanctionList } from "./moderation.ts";
+import { defaultSettings, defaultWakeSettings, emptyMemory, emptyState } from "./types.ts";
+import type {
+  BlockedContact,
+  Identity,
+  MemoryPrivateFact,
+  MemoryShareFact,
+  MemoryState,
+  SanctionCenterState,
+  Settings,
+  SignedSanctionList,
+  State,
+  WakeSettings,
+} from "./types.ts";
 
 const SETTINGS_FILE = "settings.json";
 const STATE_FILE = "state.json";
 const IDENTITY_FILE = "identity.json";
+const PRIVACY_FILE = "privacy.json";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -51,6 +64,70 @@ function normalizeSettings(raw: unknown): Settings {
   };
 }
 
+function normalizeBlockedContacts(raw: unknown, legacyEmails: string[]): BlockedContact[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const contacts: BlockedContact[] = [];
+  for (const item of list) {
+    if (!isRecord(item) || typeof item.email !== "string" || !item.email.trim()) continue;
+    const sources = Array.isArray(item.sources)
+      ? item.sources.filter((source): source is "local" | "sanction" => source === "local" || source === "sanction")
+      : ["local" as const];
+    contacts.push({
+      email: item.email.trim().toLowerCase(),
+      ...(typeof item.code === "string" && item.code ? { code: item.code } : {}),
+      ...(typeof item.publicKeyFingerprint === "string" && /^[0-9a-f]{32}$/.test(item.publicKeyFingerprint)
+        ? { publicKeyFingerprint: item.publicKeyFingerprint }
+        : {}),
+      ...(typeof item.name === "string" && item.name ? { name: item.name.slice(0, 80) } : {}),
+      ...(typeof item.remark === "string" && item.remark ? { remark: item.remark.slice(0, 60) } : {}),
+      blockedAt: typeof item.blockedAt === "string" ? item.blockedAt : "",
+      sources: sources.length ? [...new Set(sources)] : ["local"],
+    });
+  }
+  const seen = new Set(contacts.map((item) => item.email));
+  for (const email of legacyEmails) {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    contacts.push({
+      email: normalized,
+      blockedAt: "",
+      sources: ["local"],
+    });
+  }
+  return contacts;
+}
+
+function normalizeSanctionCenter(raw: unknown): SanctionCenterState {
+  if (!isRecord(raw)) return { source: "none", autoSync: false };
+  const source = raw.source === "bundled" || raw.source === "manual" || raw.source === "sync"
+    ? raw.source
+    : "none";
+  let signedList: SignedSanctionList | undefined;
+  if (
+    isRecord(raw.signedList) &&
+    isRecord(raw.signedList.payload) &&
+    typeof raw.signedList.signature === "string"
+  ) {
+    try {
+      signedList = {
+        payload: validateSanctionList(raw.signedList.payload),
+        signature: raw.signedList.signature,
+      };
+    } catch {
+      signedList = undefined;
+    }
+  }
+  return {
+    source,
+    ...(signedList ? { signedList } : {}),
+    autoSync: raw.autoSync === true,
+    ...(typeof raw.lastSyncAt === "string" ? { lastSyncAt: raw.lastSyncAt } : {}),
+    ...(typeof raw.lastSyncError === "string" ? { lastSyncError: raw.lastSyncError.slice(0, 300) } : {}),
+    ...(typeof raw.updatedAt === "string" ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
 function normalizeState(raw: unknown): State {
   const base = emptyState();
   if (!isRecord(raw)) return base;
@@ -63,6 +140,7 @@ function normalizeState(raw: unknown): State {
     && raw.mailCursor.lastUid >= 0
     ? { uidValidity: raw.mailCursor.uidValidity, lastUid: raw.mailCursor.lastUid }
     : undefined;
+  const blocked = array<string>(raw.blocked).filter((item) => typeof item === "string");
   return {
     version: 1,
     friends: array(raw.friends),
@@ -70,7 +148,10 @@ function normalizeState(raw: unknown): State {
     letters: array(raw.letters),
     drafts: array(raw.drafts),
     friendRequests: array(raw.friendRequests),
-    blocked: array<string>(raw.blocked).filter((item) => typeof item === "string"),
+    blocked,
+    blockedContacts: normalizeBlockedContacts(raw.blockedContacts, blocked),
+    sanctionCenter: normalizeSanctionCenter(raw.sanctionCenter),
+    reportTimestamps: array<string>(raw.reportTimestamps).filter((item) => typeof item === "string").slice(-100),
     processedMessageIds: array<string>(raw.processedMessageIds).filter((item) => typeof item === "string"),
     processedLetterIds: array<string>(raw.processedLetterIds).filter((item) => typeof item === "string"),
     globalAutoSend: raw.globalAutoSend === true,
@@ -81,6 +162,42 @@ function normalizeState(raw: unknown): State {
     lastPollAt: typeof raw.lastPollAt === "string" ? raw.lastPollAt : undefined,
     lastPollError: typeof raw.lastPollError === "string" ? raw.lastPollError : undefined,
     ignoredUnknown: typeof raw.ignoredUnknown === "number" && raw.ignoredUnknown >= 0 ? raw.ignoredUnknown : 0,
+  };
+}
+
+function normalizeMemory(raw: unknown): MemoryState {
+  const base = emptyMemory();
+  if (!isRecord(raw)) return base;
+  const shareFacts: MemoryShareFact[] = [];
+  if (Array.isArray(raw.shareFacts)) {
+    for (const item of raw.shareFacts) {
+      if (!isRecord(item) || typeof item.text !== "string" || !item.text.trim()) continue;
+      shareFacts.push({
+        id: typeof item.id === "string" && item.id ? item.id : `m_${shareFacts.length}`,
+        text: item.text.trim().slice(0, 500),
+        ...(typeof item.friendCode === "string" && item.friendCode ? { friendCode: item.friendCode } : {}),
+        createdAt: typeof item.createdAt === "string" ? item.createdAt : "",
+        ...(typeof item.expiresAt === "string" && item.expiresAt ? { expiresAt: item.expiresAt } : {}),
+      });
+    }
+  }
+  const privateFacts: MemoryPrivateFact[] = [];
+  if (Array.isArray(raw.privateFacts)) {
+    for (const item of raw.privateFacts) {
+      if (!isRecord(item) || typeof item.text !== "string" || !item.text.trim()) continue;
+      privateFacts.push({
+        id: typeof item.id === "string" && item.id ? item.id : `m_${privateFacts.length}`,
+        text: item.text.trim().slice(0, 500),
+        createdAt: typeof item.createdAt === "string" ? item.createdAt : "",
+      });
+    }
+  }
+  return {
+    version: 1,
+    outwardProfile: typeof raw.outwardProfile === "string" ? raw.outwardProfile.slice(0, 4000) : "",
+    shareFacts,
+    privateFacts,
+    ...(typeof raw.updatedAt === "string" ? { updatedAt: raw.updatedAt } : {}),
   };
 }
 
@@ -103,6 +220,7 @@ function clone<T>(value: T): T {
 export class PondStore {
   private settings: Settings = defaultSettings();
   private state: State = emptyState();
+  private memory: MemoryState = emptyMemory();
   private identity: Identity | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private loaded = false;
@@ -114,13 +232,15 @@ export class PondStore {
 
   async load(): Promise<void> {
     if (this.loaded) return;
-    const [settings, state, identity] = await Promise.all([
+    const [settings, state, identity, memory] = await Promise.all([
       this.ctx.config.read(SETTINGS_FILE).catch(() => ({})),
       this.ctx.config.read(STATE_FILE).catch(() => ({})),
       this.ctx.config.read(IDENTITY_FILE).catch(() => ({})),
+      this.ctx.config.read(PRIVACY_FILE).catch(() => ({})),
     ]);
     this.settings = normalizeSettings(settings);
     this.state = normalizeState(state);
+    this.memory = normalizeMemory(memory);
     if (isRecord(state) && typeof state.globalAutoSend !== "boolean" && isRecord(settings) && settings.globalAutoSend === true) {
       this.state.globalAutoSend = true;
     }
@@ -147,6 +267,19 @@ export class PondStore {
 
   getIdentity(): Identity | null {
     return this.identity ? clone(this.identity) : null;
+  }
+
+  getMemory(): MemoryState {
+    return clone(this.memory);
+  }
+
+  async saveMemory(next: MemoryState): Promise<MemoryState> {
+    const normalized = normalizeMemory(next);
+    await this.serial(async () => {
+      await this.ctx.config.save(PRIVACY_FILE, normalized);
+      this.memory = normalized;
+    });
+    return this.getMemory();
   }
 
   async saveSettings(next: Settings): Promise<Settings> {

@@ -106,6 +106,15 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   assert.ok(host.pages.has("/plugins/pond-letter/style.css"));
   assert.ok(host.pages.has("/plugins/pond-letter/api/state"));
   assert.ok(host.pages.has("/plugins/pond-letter/api/letter"));
+  assert.ok(host.pages.has("/plugins/pond-letter/api/conversation"));
+  const inboxResponse = new MockResponse();
+  host.pages.get("/plugins/pond-letter/inbox")!.handler(
+    mockRequest("GET", "/plugins/pond-letter/inbox"),
+    inboxResponse,
+  );
+  assert.match(inboxResponse.body, /class="auth-guide"/);
+  assert.match(inboxResponse.body, /如何获取 QQ 邮箱授权码/);
+  assert.match(inboxResponse.body, /账号与安全/);
 
   const expectedApis = [
     "settings",
@@ -118,6 +127,15 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
     "auto-send-all",
     "block",
     "unblock",
+    "memory-profile",
+    "memory-share",
+    "memory-private",
+    "report-preview",
+    "report-send",
+    "sanctions-preview",
+    "sanctions-import",
+    "sanctions-sync",
+    "sanctions-auto-sync",
     "ponds",
     "ponds-delete",
     "letters-send",
@@ -141,6 +159,7 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
     "pond_list_letters",
     "pond_pending",
     "pond_read_letter",
+    "pond_read_memory",
     "pond_send_letter",
   ]);
   assert.equal(typeof host.getProvider(), "function");
@@ -169,6 +188,10 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   assert.equal(initial.json.ok, true);
   assert.equal(initial.json.state.configured, false);
   assert.match(initial.json.state.identity.code, /^wl-[a-z0-9]{10}$/);
+
+  const missingCode = await call("conversation", "GET", "/plugins/pond-letter/api/conversation");
+  assert.equal(missingCode.status, 400);
+  assert.match(missingCode.json.error, /鱼友鱼码/);
 
   const saved = await call("settings", "POST", "/plugins/pond-letter/api/settings", {
     email: "fish@qq.com",

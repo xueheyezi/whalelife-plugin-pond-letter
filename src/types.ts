@@ -16,10 +16,104 @@ export interface Friend {
   email: string;
   code: string;
   name: string;
+  /** Private local note for the owner; never sent in friend cards or mail. */
+  remark?: string;
   publicKey: string;
   addedAt: string;
   /** null = follow the global auto-send setting. */
   autoSend: boolean | null;
+}
+
+export type SanctionLevel = "warning" | "restricted" | "temporary_ban" | "permanent_ban";
+export type SanctionEntryStatus = "active" | "revoked";
+export type SanctionEffectiveStatus = "active" | "expired" | "revoked";
+export type SanctionReasonCode =
+  | "harassment"
+  | "spam_scam"
+  | "privacy_request"
+  | "impersonation"
+  | "illegal_sexual"
+  | "other";
+
+export interface SanctionEntry {
+  code: string;
+  publicKeyFingerprint: string;
+  level: SanctionLevel;
+  reasonCode: SanctionReasonCode;
+  caseId: string;
+  summary: string;
+  issuedAt: string;
+  expiresAt?: string;
+  status: SanctionEntryStatus;
+  revokedAt?: string;
+}
+
+export interface SanctionListPayload {
+  schema: "whalelife.pond.sanction-list.v1";
+  version: number;
+  generatedAt: string;
+  entries: SanctionEntry[];
+}
+
+export interface SignedSanctionList {
+  payload: SanctionListPayload;
+  signature: string;
+}
+
+export interface SanctionCenterState {
+  source: "none" | "bundled" | "manual" | "sync";
+  signedList?: SignedSanctionList;
+  autoSync: boolean;
+  lastSyncAt?: string;
+  lastSyncError?: string;
+  updatedAt?: string;
+}
+
+export interface SanctionView extends SanctionEntry {
+  effectiveStatus: SanctionEffectiveStatus;
+  localRelation: "friend" | "blocked" | "none";
+}
+
+export interface BlockedContact {
+  email: string;
+  code?: string;
+  publicKeyFingerprint?: string;
+  name?: string;
+  remark?: string;
+  blockedAt: string;
+  sources: ("local" | "sanction")[];
+}
+
+export interface MemoryShareFact {
+  id: string;
+  text: string;
+  friendCode?: string;
+  createdAt: string;
+  expiresAt?: string;
+}
+
+export interface MemoryPrivateFact {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface MemoryState {
+  version: 1;
+  outwardProfile: string;
+  shareFacts: MemoryShareFact[];
+  privateFacts: MemoryPrivateFact[];
+  updatedAt?: string;
+}
+
+export interface OutwardMemory {
+  profile: string;
+  shareFacts: {
+    id: string;
+    text: string;
+    friendCode?: string;
+    expiresAt?: string;
+  }[];
 }
 
 export interface Pond {
@@ -50,6 +144,8 @@ export interface LetterRecord {
   pondName?: string;
   members?: PondMember[];
   messageId?: string;
+  signature?: string;
+  senderPublicKey?: string;
   status: LetterStatus;
   error?: string;
 }
@@ -82,6 +178,22 @@ export interface Draft {
   sentAt?: string;
   error?: string;
   recipients?: DraftRecipient[];
+  privacy?: DraftPrivacy;
+}
+
+export interface PrivacyFindingView {
+  category: string;
+  severity: "warning" | "high";
+  message: string;
+}
+
+export interface PrivacyReviewView {
+  risk: "none" | "warning" | "high";
+  findings: PrivacyFindingView[];
+}
+
+export interface DraftPrivacy extends PrivacyReviewView {
+  checkedAt: string;
 }
 
 export type RequestStatus = "pending" | "accepted" | "rejected";
@@ -96,6 +208,10 @@ export interface FriendRequest {
   note?: string;
   createdAt: string;
   status: RequestStatus;
+}
+
+export interface PublicFriendRequest extends FriendRequest {
+  sanction?: SanctionView;
 }
 
 export interface AuditEntry {
@@ -132,8 +248,11 @@ export interface State {
   ponds: Pond[];
   letters: LetterRecord[];
   drafts: Draft[];
-  friendRequests: FriendRequest[];
+  friendRequests: PublicFriendRequest[];
   blocked: string[];
+  blockedContacts: BlockedContact[];
+  sanctionCenter: SanctionCenterState;
+  reportTimestamps: string[];
   processedMessageIds: string[];
   processedLetterIds: string[];
   globalAutoSend: boolean;
@@ -177,6 +296,37 @@ export interface LetterSummary {
   preview: string;
 }
 
+export interface ConversationLetter {
+  id: string;
+  direction: "in" | "out";
+  fromName: string;
+  fromCode: string;
+  toName: string;
+  toCode?: string;
+  subject: string;
+  body: string;
+  sentAt: string;
+  receivedAt?: string;
+  readAt?: string;
+  replyTo?: string;
+  pondName?: string;
+  members?: PondMember[];
+  status: LetterStatus;
+}
+
+export interface Conversation {
+  code: string;
+  friend: {
+    code: string;
+    name: string;
+    remark?: string;
+  } | null;
+  letters: ConversationLetter[];
+  total: number;
+  unread: number;
+  markedRead: number;
+}
+
 export interface PublicState {
   configured: boolean;
   settings: {
@@ -195,6 +345,7 @@ export interface PublicState {
     email: string;
     emailMasked: string;
     effectiveAutoSend: boolean;
+    sanction?: SanctionView;
   })[];
   ponds: (Pond & { members: PondMember[] })[];
   letters: {
@@ -204,6 +355,17 @@ export interface PublicState {
   drafts: Draft[];
   friendRequests: FriendRequest[];
   blocked: string[];
+  blockedContacts: BlockedContact[];
+  outwardMemory: OutwardMemory;
+  sanctions: {
+    version: number;
+    source: SanctionCenterState["source"];
+    autoSync: boolean;
+    lastSyncAt?: string;
+    lastSyncError?: string;
+    updatedAt?: string;
+    entries: SanctionView[];
+  };
   status: {
     lastPollAt?: string;
     lastPollError?: string;
@@ -215,6 +377,11 @@ export interface PublicState {
   personas: { id: string; name: string }[];
 }
 
+export interface OwnerState extends PublicState {
+  ownerMemory: MemoryState;
+  reportRecipient: string;
+}
+
 export function emptyState(): State {
   return {
     version: 1,
@@ -224,6 +391,12 @@ export function emptyState(): State {
     drafts: [],
     friendRequests: [],
     blocked: [],
+    blockedContacts: [],
+    sanctionCenter: {
+      source: "none",
+      autoSync: false,
+    },
+    reportTimestamps: [],
     processedMessageIds: [],
     processedLetterIds: [],
     globalAutoSend: false,
@@ -231,6 +404,15 @@ export function emptyState(): State {
     audit: [],
     wakeLog: [],
     ignoredUnknown: 0,
+  };
+}
+
+export function emptyMemory(): MemoryState {
+  return {
+    version: 1,
+    outwardProfile: "",
+    shareFacts: [],
+    privateFacts: [],
   };
 }
 

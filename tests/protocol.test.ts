@@ -188,7 +188,7 @@ test("发件人、收件人、类型、编号或必要邮件头不一致时拒�
   assert.throws(() => parseLetter({ ...base, headers: { ...built.headers, [ID_HEADER]: "letter-9999" } }), /编号/);
   assert.throws(() => parseLetter({ ...base, headers: { ...built.headers, [SIG_HEADER]: "" } }), /签名/);
   assert.throws(() => parseLetter({ ...base, text: "   " }), /不能为空/);
-  assert.throws(() => parseLetter({ ...base, subject: "" }), /不能为空/);
+  assert.equal(parseLetter({ ...base, subject: "" }).subject, "");
   const noMeta = { ...built.headers } as Record<string, string>;
   delete noMeta[META_HEADER];
   assert.throws(() => parseLetter({ ...base, headers: noMeta }), /元数据/);

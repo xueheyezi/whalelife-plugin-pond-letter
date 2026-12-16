@@ -1,0 +1,9 @@
+{
+  "payload": {
+    "schema": "whalelife.pond.sanction-list.v1",
+    "version": 1,
+    "generatedAt": "2026-12-16T16:56:00.000Z",
+    "entries": []
+  },
+  "signature": "ZMDooswknntIG4o9OTLgoBVpo6Og2la_jusEXKp7h-zaklvZtX5CQ20NcuzFmEoPIn4HWW6s0-E5zJec2-OwDw"
+}

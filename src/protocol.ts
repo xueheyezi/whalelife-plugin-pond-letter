@@ -64,13 +64,21 @@ export function extractHeader(headers: Record<string, string | string[] | undefi
   return undefined;
 }
 
-export function validateSubject(value: unknown, max = MAX_SUBJECT_LENGTH): string {
+export function validateSubject(
+  value: unknown,
+  max = MAX_SUBJECT_LENGTH,
+  options: { allowEmpty?: boolean } = {},
+): string {
   if (typeof value !== "string") throw new Error("信件主题无效");
   const cleaned = value.replace(/[\r\n]+/g, " ").trim();
-  if (!cleaned) throw new Error("信件主题不能为空");
+  if (!cleaned && !options.allowEmpty) throw new Error("信件主题不能为空");
   if (cleaned.length > max) throw new Error(`信件主题不能超过 ${max} 个字符`);
   if (hasControlChars(cleaned)) throw new Error("信件主题不能包含控制字符");
   return cleaned;
+}
+
+export function validateLetterSubject(value: unknown, max = MAX_SUBJECT_LENGTH): string {
+  return validateSubject(value, max, { allowEmpty: true });
 }
 
 export function validateBody(value: unknown, max = MAX_BODY_LENGTH): string {
@@ -84,14 +92,15 @@ export function validateBody(value: unknown, max = MAX_BODY_LENGTH): string {
 
 export function stripSubjectPrefix(subject: string): string {
   const trimmed = subject.trim();
+  if (trimmed === SUBJECT_PREFIX.trimEnd()) return "";
   return trimmed.startsWith(SUBJECT_PREFIX) ? trimmed.slice(SUBJECT_PREFIX.length).trim() : trimmed;
 }
 
 export function normalizeSubject(subject: unknown): string {
   if (typeof subject !== "string") throw new Error("信件主题无效");
   const stripped = stripSubjectPrefix(subject.replace(/[\r\n]+/g, " "));
-  const clean = validateSubject(stripped, MAX_SUBJECT_LENGTH);
-  return SUBJECT_PREFIX + clean;
+  const clean = validateLetterSubject(stripped, MAX_SUBJECT_LENGTH);
+  return clean ? SUBJECT_PREFIX + clean : SUBJECT_PREFIX.trimEnd();
 }
 
 function validateOptionalName(value: unknown): string | undefined {
@@ -191,7 +200,7 @@ export function decodeMeta(raw: unknown): LetterMeta {
 
 export function letterSignPayload(meta: LetterMeta, subject: string, body: string): string {
   const clean = validateMeta(meta);
-  const cleanSubject = validateSubject(stripSubjectPrefix(subject));
+  const cleanSubject = validateLetterSubject(stripSubjectPrefix(subject));
   const cleanBody = validateBody(body);
   const bodySha256 = createHash("sha256").update(cleanBody, "utf8").digest("hex");
   return JSON.stringify({
@@ -222,7 +231,7 @@ export function buildMailHeaders(
   privateKey: string,
 ): { headers: Record<string, string>; subject: string } {
   const clean = validateMeta(meta);
-  const cleanSubject = validateSubject(stripSubjectPrefix(subject));
+  const cleanSubject = validateLetterSubject(stripSubjectPrefix(subject));
   const cleanBody = validateBody(body);
   const signature = signText(privateKey, letterSignPayload(clean, cleanSubject, cleanBody));
   const headers: Record<string, string> = {
@@ -233,7 +242,7 @@ export function buildMailHeaders(
     [SIG_HEADER]: signature,
   };
   if (clean.replyTo) headers[REPLY_HEADER] = clean.replyTo;
-  return { headers, subject: SUBJECT_PREFIX + cleanSubject };
+  return { headers, subject: cleanSubject ? SUBJECT_PREFIX + cleanSubject : SUBJECT_PREFIX.trimEnd() };
 }
 
 export function parseLetter(input: {
@@ -258,7 +267,7 @@ export function parseLetter(input: {
   if (!fromEmail || fromEmail !== meta.fromEmail) throw new Error("发件邮箱与信件元数据不一致");
   if (!toEmail || toEmail !== meta.toEmail) throw new Error("收件邮箱与信件元数据不一致");
   const rawSubject = typeof input.subject === "string" ? input.subject : "";
-  const subject = validateSubject(stripSubjectPrefix(rawSubject));
+  const subject = validateLetterSubject(stripSubjectPrefix(rawSubject));
   const body = validateBody(input.text ?? "");
   const signature = extractHeader(headers, SIG_HEADER);
   if (!signature) throw new Error("信件缺少签名");

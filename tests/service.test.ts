@@ -76,7 +76,7 @@ test("好友握手、信件收发、草稿确认与回复全部", async () => {
   assert.equal(polled.received, 1);
   const inbox = (await a.service.publicState()).letters.inbox;
   assert.equal(inbox.length, 1);
-  assert.equal(inbox[0].subject, "第一封信");
+  assert.equal(inbox[0].subject, "");
   const summary = await a.service.contextSummary();
   assert.match(summary ?? "", /1 封未读信/);
 
@@ -89,7 +89,7 @@ test("好友握手、信件收发、草稿确认与回复全部", async () => {
   await b.service.pollNow();
   const bInbox = (await b.service.publicState()).letters.inbox;
   assert.equal(bInbox.length, 1);
-  assert.equal(bInbox[0].subject, "Re: 第一封信");
+  assert.equal(bInbox[0].subject, "");
   assert.equal(bInbox[0].replyTo, full.id);
 
   await b.service.savePond({ name: "小池塘", memberCodes: [codeA, (await b.service.publicState()).friends[1].code] });
@@ -104,15 +104,21 @@ test("好友握手、信件收发、草稿确认与回复全部", async () => {
   await b.service.approveDraft(pondDraft.id);
   await a.service.pollNow();
   await c.service.pollNow();
-  const pondOutbox = (await b.service.publicState()).letters.outbox.filter((item) => item.subject === "塘信");
+  const pondOutbox = (await b.service.publicState()).letters.outbox.filter(
+    (item) => item.preview.startsWith("大家好啊。"),
+  );
   assert.equal(pondOutbox.length, 2, "鱼塘发件箱应保留每位收件人的独立记录");
   assert.equal(new Set(pondOutbox.map((item) => item.id)).size, 2, "多收件人记录不能共用本地编号");
   const recordA = await b.service.readLetter(pondOutbox.find((item) => item.toName === "fish-a")!.id);
   const recordC = await b.service.readLetter(pondOutbox.find((item) => item.toName === "fish-c")!.id);
   assert.equal(recordA.toEmail, "fish-a@qq.com");
   assert.equal(recordC.toEmail, "fish-c@qq.com");
-  const aPondLetter = (await a.service.publicState()).letters.inbox.find((item) => item.subject === "塘信");
-  const cPondLetter = (await c.service.publicState()).letters.inbox.find((item) => item.subject === "塘信");
+  const aPondLetter = (await a.service.publicState()).letters.inbox.find(
+    (item) => item.preview.startsWith("大家好啊。"),
+  );
+  const cPondLetter = (await c.service.publicState()).letters.inbox.find(
+    (item) => item.preview.startsWith("大家好啊。"),
+  );
   assert.ok(aPondLetter?.pondName === "小池塘");
   assert.ok(cPondLetter?.pondName === "小池塘");
 
@@ -125,10 +131,10 @@ test("好友握手、信件收发、草稿确认与回复全部", async () => {
   await a.service.approveDraft(replyAll.id);
   await b.service.pollNow();
   await c.service.pollNow();
-  assert.ok((await b.service.publicState()).letters.inbox.some((item) => item.subject === "Re: 塘信"));
-  assert.ok((await c.service.publicState()).letters.inbox.some((item) => item.subject === "Re: 塘信"));
+  assert.ok((await b.service.publicState()).letters.inbox.some((item) => item.preview.startsWith("回复大家。")));
+  assert.ok((await c.service.publicState()).letters.inbox.some((item) => item.preview.startsWith("回复大家。")));
   assert.equal(
-    (await a.service.publicState()).letters.inbox.filter((item) => item.subject === "Re: 塘信").length,
+    (await a.service.publicState()).letters.inbox.filter((item) => item.preview.startsWith("回复大家。")).length,
     0,
     "回复全部不应寄给自己",
   );
@@ -157,7 +163,7 @@ test("自主发送开关：全局、单鱼友与全部开启", async () => {
   });
   assert.equal(second.status, "sent");
   await a.service.pollNow();
-  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.subject === "自主寄出").length, 1);
+  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.preview.startsWith("这条直接寄出。")).length, 1);
 
   await b.service.setFriendAutoSend(codeA, false);
   const third = await b.service.sendFishLetter({
@@ -273,7 +279,7 @@ test("收信游标：失败不推进，积压邮件分页处理", async () => {
   }
   const backlog = await a.service.pollNow();
   assert.equal(backlog.received, 3);
-  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.subject.startsWith("积压 ")).length, 3);
+  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.preview.startsWith("分批收到也不能漏掉。")).length, 3);
 });
 
 test("新信唤醒鱼：可选、限频并记录审计", async () => {
@@ -326,7 +332,7 @@ test("并发批准只寄出一封，拒绝与寄出互斥", async () => {
   assert.equal(results.filter((item) => item.status === "fulfilled").length, 1);
   assert.equal(results.filter((item) => item.status === "rejected").length, 1);
   await a.service.pollNow();
-  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.subject === "并发批准").length, 1);
+  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.preview.startsWith("只能寄出一次。")).length, 1);
 
   const second = await b.service.sendFishLetter({
     toType: "friend",
@@ -385,7 +391,7 @@ test("收件鱼码不匹配与更换 Message-ID 的重放均被忽略", async ()
     messageId: "<replayed-message-id@pond.test>",
   });
   assert.equal((await a.service.pollNow()).received, 0);
-  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.subject === "重放测试").length, 1);
+  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.preview.startsWith("相同签名信件换 Message-ID 不能再次出现。")).length, 1);
 });
 
 test("审批认领后拉黑或移除收件人会中止寄出", async () => {
@@ -461,5 +467,227 @@ test("寄出中断后的草稿可由主人核对恢复，且不会自动重发",
   assert.equal((await a.service.publicState()).letters.inbox.length, 0);
   await b.service.approveDraft(second.draft.id, "核对后重新确认");
   await a.service.pollNow();
-  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.subject === "核对为未寄出").length, 1);
+  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => item.preview.startsWith("恢复待确认后在主人再次批准时才能发。")).length, 1);
+});
+
+test("主人直寄和鱼自主寄信会先持久化寄出标记，崩溃后不会自动重发", async () => {
+  const transport = new MemoryTransport();
+  const a = await makeService("direct-a@qq.com", transport);
+  const b = await makeService("direct-b@qq.com", transport);
+  const { codeB: friendCode } = await connectFish(b, a);
+  const mailboxBaseline = (transport.mailboxes.get("direct-a@qq.com") ?? []).length;
+  const store = (b.service as any).store;
+  const originalMutate = store.mutateState.bind(store);
+
+  let ownerCalls = 0;
+  store.mutateState = async (mutator: any) => {
+    ownerCalls++;
+    if (ownerCalls === 2) {
+      store.mutateState = originalMutate;
+      return originalMutate(async (draft: any) => {
+        await mutator(draft);
+        throw new Error("模拟主人直寄中断");
+      });
+    }
+    return originalMutate(mutator);
+  };
+  await assert.rejects(
+    () => b.service.sendOwnerLetter({
+      toType: "friend",
+      toId: friendCode,
+      body: "主人直寄崩溃恢复测试。",
+    }),
+    /模拟主人直寄中断/,
+  );
+  assert.equal(
+    (transport.mailboxes.get("direct-a@qq.com") ?? []).length,
+    mailboxBaseline + 1,
+    "中断前邮件已发出",
+  );
+  const sendingOwner = (await b.service.publicState()).drafts.filter(
+    (draft) => draft.status === "sending",
+  );
+  assert.equal(sendingOwner.length, 1);
+  assert.match(sendingOwner[0].decisionNote ?? "", /主人直接寄出/);
+  const persisted = b.files.peek("state.json") as { drafts: any[]; letters: any[] };
+  assert.equal(
+    persisted.drafts.filter((draft) => draft.status === "sending").length,
+    1,
+    "崩溃后状态文件应保留寄出中标记",
+  );
+  assert.equal(persisted.letters.length, 0, "最终状态尚未落盘，不应提前写入发件记录");
+
+  const recovered = await b.service.recoverSendingDraft(sendingOwner[0].id, "sent", "已在 QQ 发件箱核对");
+  assert.equal(recovered.status, "sent");
+  await assert.rejects(
+    () => b.service.approveDraft(sendingOwner[0].id, "尝试重新寄出"),
+    /草稿不存在或已处理/,
+  );
+  await a.service.pollNow();
+  assert.equal((await a.service.publicState()).letters.inbox.length, 1, "恢复后不应自动重发");
+
+  await b.service.setFriendAutoSend(friendCode, true);
+  let fishCalls = 0;
+  store.mutateState = async (mutator: any) => {
+    fishCalls++;
+    if (fishCalls === 2) {
+      store.mutateState = originalMutate;
+      return originalMutate(async (draft: any) => {
+        await mutator(draft);
+        throw new Error("模拟鱼自主寄信中断");
+      });
+    }
+    return originalMutate(mutator);
+  };
+  await assert.rejects(
+    () => b.service.sendFishLetter({
+      toType: "friend",
+      toId: friendCode,
+      body: "鱼自主寄信崩溃恢复测试。",
+    }),
+    /模拟鱼自主寄信中断/,
+  );
+  const sendingFish = (await b.service.publicState()).drafts.find(
+    (draft) => draft.status === "sending" && draft.body === "鱼自主寄信崩溃恢复测试。",
+  );
+  assert.ok(sendingFish);
+  assert.match(sendingFish.decisionNote ?? "", /鱼自主寄出/);
+  assert.equal((transport.mailboxes.get("direct-a@qq.com") ?? []).length, mailboxBaseline + 2);
+  const restored = await b.service.recoverSendingDraft(sendingFish.id, "pending", "发件箱尚未确认");
+  assert.equal(restored.status, "pending");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(
+    (transport.mailboxes.get("direct-a@qq.com") ?? []).length,
+    mailboxBaseline + 2,
+    "核对恢复不会自动重发",
+  );
+});
+
+test("好友备注只保存在本机，可编辑和清空且不会随信件泄露", async () => {
+  const transport = new MemoryTransport();
+  const a = await makeService("fish-a@qq.com", transport);
+  const b = await makeService("fish-b@qq.com", transport);
+  const { codeB } = await connectFish(a, b);
+
+  await a.service.setFriendRemark(codeB, "  阿明家的鱼  ");
+  let stateA = await a.service.publicState();
+  assert.equal(stateA.friends.find((friend) => friend.code === codeB)?.remark, "阿明家的鱼");
+  assert.ok(!JSON.stringify(stateA.audit).includes("阿明家的鱼"), "审计记录不应复制备注正文");
+
+  await a.service.setFriendAutoSend(codeB, true);
+  const sent = await a.service.sendFishLetter({
+    toType: "friend",
+    toId: codeB,
+    subject: "备注不会寄出",
+    body: "这封信不应带上本地备注。",
+  });
+  assert.equal(sent.status, "sent");
+  const outbound = transport.mailboxes.get("fish-b@qq.com")!.at(-1)!;
+  assert.ok(!JSON.stringify(outbound).includes("阿明家的鱼"), "邮件内容不得包含本地备注");
+
+  await b.service.pollNow();
+  const stateB = await b.service.publicState();
+  assert.ok(!JSON.stringify(stateB.friends).includes("阿明家的鱼"), "对方设备看不到本机备注");
+  assert.ok(!JSON.stringify(stateB.letters).includes("阿明家的鱼"), "收到的信件不得出现本机备注");
+
+  await assert.rejects(() => a.service.setFriendRemark(codeB, "第一行\n第二行"), /单行文字/);
+  await assert.rejects(() => a.service.setFriendRemark(codeB, "长".repeat(61)), /最多 60 个字符/);
+  await assert.rejects(() => a.service.setFriendRemark("wl-missing00", "没有这只鱼"), /鱼友不存在/);
+
+  await a.service.setFriendRemark(codeB, "   ");
+  stateA = await a.service.publicState();
+  assert.equal(stateA.friends.find((friend) => friend.code === codeB)?.remark, undefined);
+  assert.ok(stateA.audit.some((entry) => entry.action === "清除鱼友备注"));
+});
+
+test("按鱼友读取双向往来只标记该鱼友为已读并隐藏邮箱", async () => {
+  const transport = new MemoryTransport();
+  const a = await makeService("fish-a@qq.com", transport);
+  const b = await makeService("fish-b@qq.com", transport);
+  const c = await makeService("fish-c@qq.com", transport);
+  const { codeA, codeB } = await connectFish(a, b);
+  const { codeB: codeC } = await connectFish(b, c);
+  await connectFish(a, c);
+  await b.service.setFriendAutoSend(codeA, true);
+  await c.service.setFriendAutoSend(codeA, true);
+
+  await b.service.sendFishLetter({ toType: "friend", toId: codeA, subject: "第一封", body: "B 写给 A。" });
+  await a.service.pollNow();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await a.service.sendOwnerLetter({ toType: "friend", toId: codeB, subject: "第二封", body: "A 回给 B。" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await b.service.sendFishLetter({ toType: "friend", toId: codeA, subject: "第三封", body: "B 又写给 A。" });
+  await c.service.sendFishLetter({ toType: "friend", toId: codeA, subject: "别的鱼", body: "不能串到 B 的往来。" });
+  await a.service.pollNow();
+  await a.service.setFriendRemark(codeB, "老同学");
+
+  const unreadOnly = await a.service.readConversation(codeB, { markRead: false });
+  assert.equal(unreadOnly.total, 3);
+  assert.equal(unreadOnly.unread, 2);
+  assert.equal(unreadOnly.markedRead, 0);
+  assert.equal((await a.service.publicState()).letters.inbox.filter((item) => !item.readAt).length, 3);
+
+  const conversation = await a.service.readConversation(codeB);
+  assert.equal(conversation.friend?.remark, "老同学");
+  assert.equal(conversation.total, 3);
+  assert.equal(conversation.unread, 2);
+  assert.equal(conversation.markedRead, 2);
+  assert.deepEqual(
+    conversation.letters.map((letter) => letter.body),
+    ["B 写给 A。", "A 回给 B。", "B 又写给 A。"],
+  );
+  assert.deepEqual(
+    conversation.letters.map((letter) => letter.direction),
+    ["in", "out", "in"],
+  );
+  assert.ok(conversation.letters.filter((letter) => letter.direction === "in").every((letter) => letter.readAt));
+  assert.ok(!JSON.stringify(conversation).includes("fish-a@qq.com"));
+  assert.ok(!JSON.stringify(conversation).includes("fish-b@qq.com"));
+  assert.ok(!JSON.stringify(conversation).includes("messageId"));
+  assert.ok(!JSON.stringify(conversation).includes("不能串到 B 的往来。"));
+
+  const state = await a.service.publicState();
+  assert.equal(state.letters.inbox.filter((item) => !item.readAt).length, 1, "只应把该鱼友的来信标为已读");
+  assert.equal(state.letters.inbox.find((item) => !item.readAt)?.fromCode, codeC);
+
+  await a.service.removeFriend(codeB);
+  const removed = await a.service.readConversation(codeB, { markRead: false });
+  assert.equal(removed.friend, null);
+  assert.equal(removed.total, 3, "移除鱼友后仍可查看历史往来");
+});
+
+test("往来超过 200 封时全部返回后再生效已读状态", async () => {
+  const transport = new MemoryTransport();
+  const a = await makeService("fish-a@qq.com", transport);
+  const b = await makeService("fish-b@qq.com", transport);
+  const { codeA, codeB } = await connectFish(a, b);
+  const base = Date.UTC(2026, 0, 1);
+  await (a.service as any).store.mutateState((state: any) => {
+    for (let index = 0; index < 205; index++) {
+      const at = new Date(base + index * 1000).toISOString();
+      state.letters.push({
+        id: `history-${String(index).padStart(3, "0")}`,
+        direction: "in",
+        fromEmail: "fish-b@qq.com",
+        fromName: "fish-b",
+        fromCode: codeB,
+        toEmail: "fish-a@qq.com",
+        toName: "fish-a",
+        toCode: codeA,
+        subject: `历史 ${index}`,
+        body: `第 ${index} 封历史信。`,
+        sentAt: at,
+        receivedAt: at,
+        status: "received",
+      });
+    }
+  });
+
+  const conversation = await a.service.readConversation(codeB);
+  assert.equal(conversation.total, 205);
+  assert.equal(conversation.letters.length, 205);
+  assert.equal(conversation.unread, 205);
+  assert.equal(conversation.markedRead, 205);
+  assert.equal(conversation.letters[0].subject, "历史 0");
+  assert.equal(conversation.letters.at(-1)?.subject, "历史 204");
 });

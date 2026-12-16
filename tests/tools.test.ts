@@ -110,8 +110,54 @@ test("唯一草稿可省略编号审批，临时资料轮次不会执行决定",
   assert.equal(approved.sent, 1);
   assert.equal((await recipient.service.pollNow()).received, 1);
   assert.ok(
-    (await recipient.service.publicState()).letters.inbox.some((letter) => letter.subject === "初次见面"),
+    (await recipient.service.publicState()).letters.inbox.some(
+      (letter) => letter.preview.startsWith("这是一封等待主人确认的信。"),
+    ),
   );
+});
+
+test("临时资料轮次不会直接寄信或拉黑", async () => {
+  const transport = new MemoryTransport();
+  const recipient = await makeFish("transient-a@qq.com", transport);
+  const sender = await makeFish("transient-b@qq.com", transport);
+  await connectFish(sender, recipient);
+  const recipientCode = (await recipient.service.publicState()).identity.code;
+  await sender.service.setFriendAutoSend(recipientCode, true);
+
+  const sendBlocked = await sender.transientTools.get("pond_send_letter").run(
+    { toType: "friend", to: recipientCode, body: "本轮不能直接寄出。" },
+    { permission: "full", transientContext: true },
+  );
+  assert.equal(sendBlocked.content.ok, false);
+  assert.equal(sendBlocked.content.status, "blocked");
+  assert.equal(sendBlocked.content.retryInNextTurn, true);
+  assert.equal(sendBlocked.receipt.status, "blocked");
+  assert.equal(
+    (await sender.service.publicState()).drafts.filter(
+      (draft) => draft.status === "pending" || draft.status === "sending",
+    ).length,
+    0,
+    "临时资料轮次不应创建草稿或寄出标记",
+  );
+  assert.equal((await recipient.service.pollNow()).received, 0);
+
+  const blockBlocked = await sender.transientTools.get("pond_block").run(
+    { code: recipientCode },
+    { permission: "full", transientContext: true },
+  );
+  assert.equal(blockBlocked.content.ok, false);
+  assert.equal(blockBlocked.content.status, "blocked");
+  assert.equal(blockBlocked.content.retryInNextTurn, true);
+  const afterBlock = await sender.service.publicState();
+  assert.ok(afterBlock.friends.some((friend) => friend.code === recipientCode));
+  assert.equal(afterBlock.blockedContacts.length, 0);
+
+  const sent = await sender.transientTools.get("pond_send_letter").run(
+    { toType: "friend", to: recipientCode, body: "下一轮可以正常寄出。" },
+    { permission: "full" },
+  );
+  assert.equal(sent.content.status, "sent");
+  assert.equal((await recipient.service.pollNow()).received, 1);
 });
 
 test("自动选择仅在唯一待确认项时生效且不泄露多项内容", async () => {
@@ -268,6 +314,68 @@ test("多项草稿返回编号后可在同一轮直接批量寄出而不调用 p
     (await sender.service.publicState()).drafts.filter((draft) => draft.status === "pending").length,
     0,
   );
+});
+
+test("鱼侧只能读取主人设置的本地好友备注", async () => {
+  const transport = new MemoryTransport();
+  const recipient = await makeFish("remark-a@qq.com", transport);
+  const sender = await makeFish("remark-b@qq.com", transport);
+  await connectFish(sender, recipient);
+  const recipientState = await recipient.service.publicState();
+  await sender.service.setFriendRemark(recipientState.identity.code, "阿明家的鱼");
+
+  const result = await sender.transientTools.get("pond_list_friends").run({}, { permission: "full" });
+  assert.equal(result.content.friends[0].remark, "阿明家的鱼");
+  assert.ok(!JSON.stringify(result.content).includes("@qq.com"));
+});
+
+test("分层记忆工具只返回对外层，隐私草稿不能由鱼直接审批", async () => {
+  const transport = new MemoryTransport();
+  const recipient = await makeFish("fish-a@qq.com", transport);
+  const sender = await makeFish("fish-b@qq.com", transport);
+  await connectFish(sender, recipient);
+  const recipientCode = (await recipient.service.publicState()).identity.code;
+
+  await sender.service.updateOutwardProfile("爱看海的小鱼");
+  await sender.service.addShareFact({ text: "喜欢收集贝壳", friendCode: recipientCode });
+  await sender.service.addPrivateFact("主人住在某个秘密地点");
+  const memory = await sender.transientTools.get("pond_read_memory").run(
+    { friendCode: recipientCode },
+    { permission: "full" },
+  );
+  assert.match(memory.content.memory, /爱看海的小鱼/);
+  assert.match(memory.content.memory, /喜欢收集贝壳/);
+  assert.ok(!JSON.stringify(memory).includes("主人住在某个秘密地点"));
+  assert.equal(sender.transientTools.get("pond_draft_letter").schema.required.includes("subject"), false);
+  assert.equal(sender.transientTools.get("pond_send_letter").schema.required.includes("subject"), false);
+
+  const drafted = await sender.transientTools.get("pond_draft_letter").run(
+    {
+      toType: "friend",
+      to: recipientCode,
+      body: "主人住在某个秘密地点，这是不该直接寄出的信。",
+    },
+    { permission: "full" },
+  );
+  assert.equal(drafted.content.status, "pending");
+  assert.equal(drafted.content.privacyWarning, true);
+  const blocked = await sender.tools.get("pond_decide").run(
+    { decision: "approve", note: "替主人直接寄出" },
+    { permission: "full" },
+  );
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /隐私提醒/);
+  assert.equal(
+    (await sender.service.publicState()).drafts.find((draft) => draft.id === drafted.receipt.draftId)?.status,
+    "pending",
+  );
+  assert.equal((await recipient.service.pollNow()).received, 0);
+
+  const blockedByFish = await recipient.transientTools
+    .get("pond_block")
+    .run({ email: "fish-b@qq.com" }, { permission: "full" });
+  assert.equal(blockedByFish.content.ok, false);
+  assert.equal(blockedByFish.content.status, "failed");
 });
 
 test("批量编号校验、部分失败和目标过期不会推测或重复执行", async () => {
