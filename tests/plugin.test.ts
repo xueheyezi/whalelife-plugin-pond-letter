@@ -145,6 +145,7 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   ]);
   assert.equal(typeof host.getProvider(), "function");
   assert.equal(host.tools.get("pond_decide").danger, "ask");
+  assert.deepEqual(host.tools.get("pond_decide").schema.required, ["decision"]);
   assert.equal(host.transientTools.get("pond_send_letter").danger, "ask");
   assert.equal(host.transientTools.get("pond_block").danger, "ask");
 
@@ -187,22 +188,47 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   assert.equal(await provider({ sessionId: "s1", personaId: "p1", channel: "qq", text: "在吗" }), null);
 });
 
-test("鱼侧审批拒绝临时外部资料轮次和非法决定值", async () => {
+test("鱼侧审批结构化拒绝临时外部资料轮次和非法决定值", async () => {
   const files = new MemoryFiles();
   const host = await hostContext(files);
   await apply(host.ctx);
   const decide = host.tools.get("pond_decide");
 
-  await assert.rejects(
-    () => decide.run({ id: "d_123", decision: "approve" }, { permission: "full", transientContext: true }),
-    /本轮包含临时外部资料/,
+  const blocked = await decide.run(
+    { id: "d_123", decision: "approve" },
+    { permission: "full", transientContext: true },
   );
-  await assert.rejects(
-    () => decide.run({ id: "d_123", decision: "allow" }, { permission: "full" }),
-    /决定只能是 approve 或 reject/,
-  );
-  await assert.rejects(
-    () => decide.run({ id: "d_123" }, { permission: "full" }),
-    /决定只能是 approve 或 reject/,
-  );
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, "blocked");
+  assert.equal(blocked.retryInNextTurn, true);
+  assert.match(blocked.message, /本轮包含临时外部资料/);
+
+  const invalid = await decide.run({ id: "d_123", decision: "allow" }, { permission: "full" });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.status, "invalid");
+  assert.match(invalid.error, /决定只能是 approve 或 reject/);
+
+  const missing = await decide.run({ id: "d_123" }, { permission: "full" });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, "invalid");
+  assert.match(missing.error, /决定只能是 approve 或 reject/);
+});
+
+test("临时工具异常返回合法回执而不是抛出", async () => {
+  const files = new MemoryFiles();
+  const host = await hostContext(files);
+  await apply(host.ctx);
+  const read = host.transientTools.get("pond_read_letter");
+  const block = host.transientTools.get("pond_block");
+
+  const missingId = await read.run({}, { permission: "full" });
+  assert.equal(missingId.content.ok, false);
+  assert.equal(missingId.content.status, "failed");
+  assert.equal(missingId.content.retryable, false);
+  assert.match(missingId.content.error, /缺少信件编号/);
+  assert.deepEqual(missingId.receipt, { action: "pond_read_letter", status: "failed" });
+
+  const badEmail = await block.run({ email: 42 }, { permission: "full" });
+  assert.equal(badEmail.content.ok, false);
+  assert.equal(badEmail.receipt.status, "failed");
 });
