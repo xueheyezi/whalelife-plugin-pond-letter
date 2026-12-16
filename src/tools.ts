@@ -381,10 +381,17 @@ export function registerTools(ctx: Context, service: PondService): void {
   registerTool({
     name: "pond_decide",
     description:
-      "执行主人对某个待确认事项的决定（批准并寄出草稿，或拒绝；接受或拒绝好友申请）。只有在主人随后用自然语言明确表达同意或拒绝的正常对话中才能直接调用，不要先调用 pond_pending、pond_list_letters、pond_read_letter 等临时工具；note 记录主人原话要点。恰好只有一项待确认事项时可省略 id；有多项时必须提供明确 id，不能猜测或批量处理。读取外部信件或临时资料的那一轮不能审批；若返回 blocked，不要重试，等主人下一条消息再次确认；绝不要自行替主人决定。",
+      "执行主人对某个待确认事项的决定（批准并寄出草稿，或拒绝；接受或拒绝好友申请）。只有在主人随后用自然语言明确表达同意或拒绝的正常对话中才能直接调用，不要先调用 pond_pending、pond_list_letters、pond_read_letter 等临时工具；note 记录主人原话要点。恰好只有一项待确认事项时可省略 id。主人已经看过多封草稿清单并明确授权“两封都寄/都撤掉”时，返回 needs_choice 后必须在同一轮再次直接调用 pond_decide，并把这里的 draftIds 原样传给 draftIds 参数，一次处理这些草稿；不要改调 pond_pending。没有明确授权时不能猜，也不能自行扩大草稿集合。读取外部信件或临时资料的那一轮不能审批；若返回 blocked，不要重试，等主人下一条消息再次确认；绝不要自行替主人决定。",
     schema: objectSchema(
       {
-        id: { type: "string", description: "待确认事项编号；唯一待确认项可省略，多项时必填" },
+        id: { type: "string", description: "单个待确认事项编号；唯一项可省略，不能与 draftIds 同用" },
+        draftIds: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 100,
+          description: "多封待确认草稿编号；仅在主人明确授权处理这些草稿时，原样传入 needs_choice 的 draftIds",
+        },
         decision: { type: "string", enum: ["approve", "reject"] },
         note: { type: "string", maxLength: 200, description: "主人原话要点，用于审计" },
       },
@@ -412,8 +419,99 @@ export function registerTools(ctx: Context, service: PondService): void {
       if (args?.note !== undefined && typeof args.note !== "string") {
         return { ok: false, status: "invalid", error: "备注必须是文字" };
       }
+      const requestedId = typeof args?.id === "string" ? args.id.trim() : "";
+      let requestedDraftIds: string[] | undefined;
+      if (args?.draftIds !== undefined) {
+        if (!Array.isArray(args.draftIds) || args.draftIds.length < 1 || args.draftIds.length > 100) {
+          return { ok: false, status: "invalid", error: "草稿编号列表须包含 1 到 100 个编号" };
+        }
+        if (args.draftIds.some((id: unknown) => typeof id !== "string" || !id.trim())) {
+          return { ok: false, status: "invalid", error: "草稿编号列表包含无效编号" };
+        }
+        const draftIds: string[] = args.draftIds.map((id: string) => id.trim());
+        if (new Set(draftIds).size !== draftIds.length) {
+          return { ok: false, status: "invalid", error: "草稿编号列表不能有重复编号" };
+        }
+        requestedDraftIds = draftIds;
+        if (requestedId) {
+          return { ok: false, status: "invalid", error: "不能同时指定单个编号和草稿编号列表" };
+        }
+      }
       try {
-        let id = typeof args?.id === "string" ? args.id.trim() : "";
+        const note = typeof args?.note === "string" ? args.note.slice(0, 200) : undefined;
+        if (requestedDraftIds) {
+          const state = await service.publicState();
+          const pendingDraftIds = new Set(
+            state.drafts.filter((draft) => draft.status === "pending").map((draft) => draft.id),
+          );
+          if (requestedDraftIds.some((id) => !pendingDraftIds.has(id))) {
+            return {
+              ok: false,
+              status: "stale_targets",
+              retryable: false,
+              message:
+                "部分草稿已处理、已变化或不存在。请根据主人当前明确决定重新确认；不要自动重试，也不要猜其他草稿。",
+            };
+          }
+          const results: {
+            id: string;
+            status: string;
+            sent: number;
+            failed: number;
+            retryable?: boolean;
+          }[] = [];
+          let succeeded = 0;
+          let failedItems = 0;
+          let sent = 0;
+          let failed = 0;
+          for (const draftId of requestedDraftIds) {
+            try {
+              const result = await service.decide(draftId, decision, note);
+              if (result.type !== "draft") {
+                failedItems++;
+                results.push({ id: draftId, status: "failed", sent: 0, failed: 0, retryable: false });
+                continue;
+              }
+              const itemSent = result.result?.sent ?? 0;
+              const itemFailed = result.result?.failed ?? 0;
+              const partial = result.draft.status === "sent" && itemFailed > 0;
+              const itemOk = decision === "reject" || (result.draft.status === "sent" && itemFailed === 0);
+              if (itemOk) succeeded++;
+              else failedItems++;
+              sent += itemSent;
+              failed += itemFailed;
+              results.push({
+                id: draftId,
+                status: partial ? "partial" : result.draft.status,
+                sent: itemSent,
+                failed: itemFailed,
+              });
+            } catch {
+              failedItems++;
+              results.push({ id: draftId, status: "failed", sent: 0, failed: 0, retryable: false });
+            }
+          }
+          const ok = failedItems === 0;
+          return {
+            ok,
+            type: "drafts",
+            decision,
+            status: ok ? "completed" : succeeded > 0 || sent > 0 ? "partial" : "failed",
+            processed: results.length,
+            succeeded,
+            failedItems,
+            sent,
+            failed,
+            results,
+            ...(ok
+              ? {}
+              : {
+                  retryable: false,
+                  message: "部分草稿未能确认完成。请先到鱼塘来信控制台核对结果，不要自动重试。",
+                }),
+          };
+        }
+        let id = requestedId;
         if (!id) {
           const state = await service.publicState();
           const drafts = state.drafts.filter((draft) => draft.status === "pending");
@@ -433,17 +531,17 @@ export function registerTools(ctx: Context, service: PondService): void {
               status: "needs_choice",
               pendingDrafts: drafts.length,
               pendingFriendRequests: friendRequests.length,
+              draftIds: drafts.map((draft) => draft.id),
+              friendRequestIds: friendRequests.map((request) => request.id),
               message:
-                "当前有多项待确认事项，不能自动判断。不要猜测或批量处理；请主人到鱼塘来信控制台逐项处理，或先向主人确认具体是哪一项。",
+                drafts.length > 0
+                  ? `当前有 ${drafts.length} 封待确认草稿和 ${friendRequests.length} 个待确认好友申请，不能自动判断。若主人当前消息已明确授权批准或拒绝上面这些草稿，请在本轮直接再次调用 pond_decide，传相同 decision 和 draftIds（原样使用这里返回的 draftIds）；不要调用 pond_pending。若只处理指定一项，请使用对应 id；无法确定具体项时请主人到鱼塘来信控制台处理。`
+                  : "当前有多个待确认好友申请，不能自动判断。请使用这里返回的 friendRequestIds 指定一项，或请主人到鱼塘来信控制台逐项处理；不要调用 pond_pending。",
             };
           }
           id = candidates[0].id;
         }
-        const result = await service.decide(
-          id,
-          decision,
-          typeof args?.note === "string" ? args.note.slice(0, 200) : undefined,
-        );
+        const result = await service.decide(id, decision, note);
         if (result.type === "draft") {
           return {
             ok: true,

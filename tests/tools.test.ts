@@ -73,6 +73,10 @@ test("唯一草稿可省略编号审批，临时资料轮次不会执行决定",
     { permission: "full" },
   );
   assert.equal(drafted.content.status, "pending");
+  const summary = await sender.service.contextSummary();
+  assert.ok(summary?.includes(drafted.receipt.draftId), "上下文应提供待确认草稿编号");
+  assert.ok(!summary?.includes("初次见面"), "上下文编号提示不应包含外部正文或主题");
+  assert.ok(!summary?.includes("这是一封等待主人确认的信"), "上下文编号提示不应包含信件正文");
 
   const pending = await sender.transientTools.get("pond_pending").run({}, { permission: "full" });
   assert.match(pending.content.notice, /不能在同一轮调用 pond_decide/);
@@ -84,6 +88,12 @@ test("唯一草稿可省略编号审批，临时资料轮次不会执行决定",
   assert.equal(blocked.ok, false);
   assert.equal(blocked.status, "blocked");
   assert.equal(blocked.retryInNextTurn, true);
+
+  const batchBlocked = await sender.tools.get("pond_decide").run(
+    { decision: "approve", draftIds: [drafted.receipt.draftId] },
+    { permission: "full", transientContext: true },
+  );
+  assert.equal(batchBlocked.status, "blocked");
   assert.equal(
     (await sender.service.publicState()).drafts.filter((draft) => draft.status === "pending").length,
     1,
@@ -159,11 +169,33 @@ test("自动选择仅在唯一待确认项时生效且不泄露多项内容", as
   assert.equal(multiple.status, "needs_choice");
   assert.equal(multiple.pendingDrafts, 2);
   assert.equal(multiple.pendingFriendRequests, 1);
+  assert.deepEqual(multiple.draftIds, ["d_one", "d_two"]);
+  assert.deepEqual(multiple.friendRequestIds, ["r_one"]);
+  assert.match(multiple.message, /draftIds/);
+  assert.match(multiple.message, /不要调用 pond_pending/);
   assert.equal(calls.length, 0);
   const multipleJson = JSON.stringify(multiple);
   for (const secret of ["私密主题一", "私密正文一", "私密鱼友", "私密申请人", "私密申请备注"]) {
     assert.ok(!multipleJson.includes(secret), `needs_choice 不应泄露内容：${secret}`);
   }
+
+  const batch = await decide.run(
+    { decision: "approve", draftIds: multiple.draftIds, note: "主人说两封都寄" },
+    {},
+  );
+  assert.equal(batch.ok, true);
+  assert.equal(batch.type, "drafts");
+  assert.equal(batch.status, "completed");
+  assert.equal(batch.processed, 2);
+  assert.equal(batch.succeeded, 2);
+  assert.equal(batch.failedItems, 0);
+  assert.equal(batch.sent, 2);
+  assert.equal(batch.failed, 0);
+  assert.deepEqual(calls, [
+    { id: "d_one", decision: "approve", note: "主人说两封都寄" },
+    { id: "d_two", decision: "approve", note: "主人说两封都寄" },
+  ]);
+  calls.length = 0;
 
   state.drafts = [];
   state.friendRequests = [];
@@ -178,6 +210,7 @@ test("自动选择仅在唯一待确认项时生效且不泄露多项内容", as
   assert.equal(requestHandled.ok, true);
   assert.equal(requestHandled.type, "friend-request");
   assert.deepEqual(calls, [{ id: "r_one", decision: "approve", note: undefined }]);
+  calls.length = 0;
 
   state.friendRequests = [];
   state.drafts = [
@@ -186,7 +219,116 @@ test("自动选择仅在唯一待确认项时生效且不泄露多项内容", as
   const draftHandled = await decide.run({ decision: "approve", note: "主人同意" }, {});
   assert.equal(draftHandled.ok, true);
   assert.equal(draftHandled.status, "sent");
-  assert.deepEqual(calls[1], { id: "d_one", decision: "approve", note: "主人同意" });
+  assert.deepEqual(calls[0], { id: "d_one", decision: "approve", note: "主人同意" });
+});
+
+test("多项草稿返回编号后可在同一轮直接批量寄出而不调用 pond_pending", async () => {
+  const transport = new MemoryTransport();
+  const firstRecipient = await makeFish("multi-a@qq.com", transport);
+  const secondRecipient = await makeFish("multi-b@qq.com", transport);
+  const sender = await makeFish("multi-sender@qq.com", transport);
+  await connectFish(sender, firstRecipient);
+  await connectFish(sender, secondRecipient);
+  const firstState = await firstRecipient.service.publicState();
+  const secondState = await secondRecipient.service.publicState();
+  await sender.service.createDraft({
+    toType: "friend",
+    toId: firstState.identity.code,
+    subject: "给第一位鱼友",
+    body: "第一封等待确认的信。",
+    createdBy: "fish",
+  });
+  await sender.service.createDraft({
+    toType: "friend",
+    toId: secondState.identity.code,
+    subject: "给第二位鱼友",
+    body: "第二封等待确认的信。",
+    createdBy: "fish",
+  });
+
+  const decide = sender.tools.get("pond_decide");
+  const needsChoice = await decide.run({ decision: "approve" }, { permission: "full" });
+  assert.equal(needsChoice.status, "needs_choice");
+  assert.equal(needsChoice.draftIds.length, 2);
+
+  const completed = await decide.run(
+    { decision: "approve", draftIds: needsChoice.draftIds, note: "主人说两封都寄" },
+    { permission: "full" },
+  );
+  assert.equal(completed.ok, true);
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.processed, 2);
+  assert.equal(completed.succeeded, 2);
+  assert.equal(completed.sent, 2);
+  assert.equal(completed.failed, 0);
+
+  assert.equal((await firstRecipient.service.pollNow()).received, 1);
+  assert.equal((await secondRecipient.service.pollNow()).received, 1);
+  assert.equal(
+    (await sender.service.publicState()).drafts.filter((draft) => draft.status === "pending").length,
+    0,
+  );
+});
+
+test("批量编号校验、部分失败和目标过期不会推测或重复执行", async () => {
+  const calls: string[] = [];
+  let state: any = {
+    drafts: [
+      { id: "d_ok", status: "pending" },
+      { id: "d_extra", status: "pending" },
+    ],
+    friendRequests: [{ id: "r_wait", direction: "in", status: "pending" }],
+  };
+  const service: any = {
+    async publicState() {
+      return state;
+    },
+    async decide(id: string) {
+      calls.push(id);
+      if (id === "d_fail") throw new Error("SMTP 550 secret@example.com");
+      return {
+        type: "draft",
+        draft: { status: "sent" },
+        result: { sent: 1, failed: 0 },
+      };
+    },
+  };
+  const { tools } = attachTools(fakeContext(new MemoryFiles()), service);
+  const decide = tools.get("pond_decide");
+
+  const conflict = await decide.run({ decision: "approve", id: "d_ok", draftIds: ["d_ok"] }, {});
+  assert.equal(conflict.status, "invalid");
+  const duplicate = await decide.run({ decision: "approve", draftIds: ["d_ok", "d_ok"] }, {});
+  assert.equal(duplicate.status, "invalid");
+  const stale = await decide.run({ decision: "approve", draftIds: ["d_ok", "d_missing"] }, {});
+  assert.equal(stale.status, "stale_targets");
+  assert.equal(stale.retryable, false);
+  assert.equal(calls.length, 0);
+
+  state = {
+    drafts: [
+      { id: "d_fail", status: "pending" },
+      { id: "d_ok", status: "pending" },
+      { id: "d_extra", status: "pending" },
+    ],
+    friendRequests: [{ id: "r_wait", direction: "in", status: "pending" }],
+  };
+  const partial = await decide.run(
+    { decision: "approve", draftIds: ["d_fail", "d_ok"], note: "主人授权这两封" },
+    {},
+  );
+  assert.equal(partial.ok, false);
+  assert.equal(partial.status, "partial");
+  assert.equal(partial.processed, 2);
+  assert.equal(partial.succeeded, 1);
+  assert.equal(partial.failedItems, 1);
+  assert.equal(partial.sent, 1);
+  assert.equal(partial.failed, 0);
+  assert.equal(partial.retryable, false);
+  assert.deepEqual(calls, ["d_fail", "d_ok"]);
+  assert.ok(!calls.includes("d_extra"), "目标快照之外的新草稿不能被带入");
+  assert.ok(!calls.includes("r_wait"), "批量草稿不能处理好友申请");
+  assert.ok(!JSON.stringify(partial).includes("secret@example.com"));
 });
 
 test("普通工具异常也返回结构化失败且不会冒泡到宿主", async () => {

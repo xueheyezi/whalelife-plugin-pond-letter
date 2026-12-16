@@ -146,6 +146,8 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   assert.equal(typeof host.getProvider(), "function");
   assert.equal(host.tools.get("pond_decide").danger, "ask");
   assert.deepEqual(host.tools.get("pond_decide").schema.required, ["decision"]);
+  assert.equal(host.tools.get("pond_decide").schema.properties.draftIds.type, "array");
+  assert.match(host.tools.get("pond_decide").description, /draftIds/);
   assert.equal(host.transientTools.get("pond_send_letter").danger, "ask");
   assert.equal(host.transientTools.get("pond_block").danger, "ask");
 

@@ -14,13 +14,13 @@
 - **自主发送开关**：每个鱼友可单独设置为“跟随全局 / 必须确认 / 允许自主”，另有“全部需要确认 / 全部允许鱼自主寄出”两个一键操作；执行一键操作会重置全部鱼友的单独设置。全局选项作为“跟随全局”鱼友的默认值，默认全部需要确认。
 - **鱼的感知**：每次聊天时通过上下文提示告诉鱼有多少未读信、待确认草稿和好友申请；鱼也可以随时调用 `pond_status`、`pond_pending` 等工具查看。
 - **新信唤醒鱼（可选）**：新信到达时可以给鱼一次思考机会（`sessions.enqueueTransient`，旧宿主退回 `enqueue`），由鱼自己决定是否以及如何用平时的方式联系主人。默认关闭，支持免打扰时段、最小间隔和每日上限。
-- **自然语言审批**：不要求主人记固定指令。鱼理解主人的“寄吧”“先别寄”等回复后调用 `pond_decide`；只有一项待确认事项时可以不填编号，避免先查列表污染审批轮次。所有决定写入操作记录。
+- **自然语言审批**：不要求主人记固定指令。鱼理解主人的“寄吧”“先别寄”等回复后调用 `pond_decide`；只有一项待确认事项时可以不填编号，多封草稿已获明确授权时可在同一轮按待确认编号批量处理，不需要先调用 `pond_pending`。所有决定写入操作记录。
 - **故障隔离**：工具报错时返回结构化回执，不让整个插件因单次调用失败而被宿主卸载；底层异常原文不会回传给鱼。
 - **安全**：授权码只保存在本机插件目录，不写日志、不发给模型；读信使用 `registerTransient`，外部正文只进入当轮，不自动写进主干记忆；控制台用纯文本渲染用户内容。
 
 ## 安装
 
-1. 下载 [鱼塘来信 v0.1.1 安装包](https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/download/v0.1.1/pond-letter-0.1.1.wlpkg.gz)，在 WhaleLife 插件商店或插件管理中安装。
+1. 下载 [鱼塘来信 v0.1.2 安装包](https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/download/v0.1.2/pond-letter-0.1.2.wlpkg.gz)，在 WhaleLife 插件商店或插件管理中安装。
 2. 准备一个**专用 QQ 邮箱**给鱼使用（推荐新注册或闲置 QQ 号），不要使用存有私人邮件的主邮箱。
 3. 登录 QQ 邮箱网页版，在「设置 → 账号」开启 POP3/IMAP/SMTP 服务，按提示生成**授权码**（不是 QQ 密码）。当前支持的地址域名为 `qq.com`、`foxmail.com` 和 `vip.qq.com`。
 4. 打开 WhaleLife 控制台的「鱼塘来信」，在「设置」填写 QQ 邮箱地址、显示名和授权码，点击「测试连接」。
@@ -83,10 +83,10 @@ node tools/build-community-package.mjs ../whalelife-plugin-pond-letter/dist ../r
 空实例试装：
 
 ```sh
-node tools/trial-community-package.mjs ../draft-catalog.json pond-letter 0.1.1 --install --serve
+node tools/trial-community-package.mjs ../draft-catalog.json pond-letter 0.1.2 --install --serve
 ```
 
-自动化测试使用内存配置与内存邮件传输，不访问真实 QQ 邮箱、不调用模型、不发送真实邮件。测试覆盖身份与签名、邮件协议、好友握手、信件收发、回复全部、草稿确认、唯一待确认项自动选择、临时资料轮次阻断、工具异常隔离、自主发送开关、拉黑、去重、唤醒和页面 API 路由。
+自动化测试使用内存配置与内存邮件传输，不访问真实 QQ 邮箱、不调用模型、不发送真实邮件。测试覆盖身份与签名、邮件协议、好友握手、信件收发、回复全部、草稿确认、唯一待确认项自动选择、多草稿同轮批量审批、临时资料轮次阻断、工具异常隔离、自主发送开关、拉黑、去重、唤醒和页面 API 路由。
 
 ## 已知限制
 
