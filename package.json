@@ -1,0 +1,25 @@
+{
+  "name": "whalelife-plugin-pond-letter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 tests/*.test.ts",
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "imapflow": "1.0.194",
+    "mailparser": "3.7.4",
+    "nodemailer": "6.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
+  }
+}
