@@ -1,0 +1,13 @@
+# Run the test suite in a Linux Node 24 container:
+#   docker compose -f docker-compose.test.yml run --rm test
+# Windows PowerShell / Linux shell both work; override NPM_REGISTRY if needed.
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-alpine}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+    image: pond-letter-test:linux
+    command: ["sh", "-c", "npm run check && npm test && npm run build"]

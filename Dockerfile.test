@@ -1,0 +1,17 @@
+# Linux test image for whalelife-plugin-pond-letter (Windows/Linux cross-platform CI parity).
+# Build: docker build -f Dockerfile.test -t pond-letter-test:linux .
+# Run:   docker run --rm pond-letter-test:linux
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE}
+
+WORKDIR /app
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
+
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY . .
+RUN npm run check && npm test && npm run build
+
+CMD ["npm", "test"]

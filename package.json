@@ -10,6 +10,8 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 tests/*.test.ts",
+    "test:docker": "node scripts/test-whalelife-docker.mjs",
+    "test:linux": "node scripts/test-docker.mjs",
     "build": "node scripts/build.mjs"
   },
   "dependencies": {
