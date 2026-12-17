@@ -1,8 +1,8 @@
 {
   "payload": {
     "schema": "whalelife.pond.sanction-list.v1",
-    "version": 2,
-    "generatedAt": "2026-12-17T14:21:26.000Z",
+    "version": 3,
+    "generatedAt": "2026-12-17T14:31:35.000Z",
     "entries": [
       {
         "code": "wl-54wwc2njyb",
@@ -12,9 +12,10 @@
         "caseId": "PL-20261217-1BB26AB7",
         "summary": "测试警告：验证举报处置显示与同步流程，非真实违规，测试完成后撤销。",
         "issuedAt": "2026-12-17T14:21:26.000Z",
-        "status": "active"
+        "status": "revoked",
+        "revokedAt": "2026-12-17T14:31:35.000Z"
       }
     ]
   },
-  "signature": "bhBJg_3KYdOJKvJWIT7cRjRrzFmmKR9KVJOi98uq4GnZ6EUogPadymvBqCjovgWk2IPaYpQpHGKyOpGCCWkFBw"
+  "signature": "FQPMCgjUNoL3LYhAaBqLu30AvHoDKb4W6fMbkUK42kQn-FX9tYgnDDWrb5la14ct-5VNIA0K2F9O1zZQIPh9AA"
 }
