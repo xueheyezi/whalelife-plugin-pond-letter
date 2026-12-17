@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run check
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build plugin
+        run: npm run build
+
+      - name: Reject native binary extensions in portable bundle
+        run: >-
+          node -e "const fs=require('node:fs'),p=require('node:path');
+          const bad=[]; const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){
+          const f=p.join(d,e.name); if(e.isDirectory()) walk(f);
+          else if(/\.(exe|dll|node|so(?:\.\d+)*|dylib)$/i.test(e.name)) bad.push(f);}};
+          walk('dist'); if(bad.length){console.error(bad.join('\n'));process.exit(1);}"

@@ -4,7 +4,13 @@
  */
 
 import type { Context } from "whalelife";
-import type { PondService } from "./service.ts";
+import {
+  AUTONOMOUS_REPLY_ORIGIN_ACTION,
+  AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+  OWNER_NOTIFY_ORIGIN_ACTION,
+  OWNER_NOTIFY_ORIGIN_PLATFORM,
+  type PondService,
+} from "./service.ts";
 
 function objectSchema(properties: Record<string, unknown>, required: string[] = []) {
   return {
@@ -23,7 +29,9 @@ const SAFE_TOOL_ERRORS = [
   /^(?:鱼友不存在|鱼塘不存在|鱼塘里还没有鱼友|没有可回复的鱼塘成员|回复全部需要指定原信件)$/,
   /^(?:待确认草稿已达上限，请先处理现有草稿|草稿请直接指定鱼友或鱼塘|邮箱地址格式不正确|该邮箱已在黑名单中)$/,
   /^(?:鱼友鱼码格式不正确|该鱼已被拉黑或处于生效封禁中|该鱼仍处于生效封禁中，封禁结束或撤销后才能解除本地拉黑)$/,
+  /^缺少要拉黑的鱼友鱼码$/,
   /^(?:鱼塘其他成员都还不是你的鱼友，请先加为鱼友或只回复发件鱼)$/,
+  /^(?:自主回信.*|主人尚未允许对该鱼友自主寄出|原来信不存在或发件鱼已变化|原来信不是发给当前鱼邮箱的|这封来信已经回复并寄出|收件鱼.*|草稿触发了主人私人信息保护提醒，必须由主人确认)$/,
   /^隐私提醒：/,
   /^(?:信件主题无效|信件主题不能为空|信件主题不能包含控制字符)$/,
   /^信件主题不能超过 \d{1,3} 个字符$/,
@@ -55,6 +63,47 @@ function transientFailure(action: string, error: unknown) {
   };
 }
 
+const AUTONOMOUS_REPLY_TOOL = "pond_send_autonomous_reply";
+const AUTONOMOUS_REPLY_TOOL_BLOCKED_MESSAGE =
+  "自主回信后续轮只允许调用 pond_send_autonomous_reply。不要调用其他工具；若不再寄出，请直接结束本轮，草稿会保留给主人确认。";
+
+function isAutonomousReplySession(session: any): boolean {
+  return session?.origin?.platform === AUTONOMOUS_REPLY_ORIGIN_PLATFORM &&
+    session?.origin?.action === AUTONOMOUS_REPLY_ORIGIN_ACTION;
+}
+
+const OWNER_NOTIFY_TOOL_BLOCKED_MESSAGE =
+  "通知判断轮只用于判断是否联系主人，不能调用鱼塘来信的查询、读信、草稿、寄信、审批或拉黑工具；请根据已有上下文联系主人，或直接结束本轮。";
+
+function isOwnerNotifySession(session: any): boolean {
+  return session?.origin?.platform === OWNER_NOTIFY_ORIGIN_PLATFORM &&
+    session?.origin?.action === OWNER_NOTIFY_ORIGIN_ACTION;
+}
+
+function blockedOwnerNotifyTool(tool: string, transient: boolean) {
+  const content = {
+    ok: false,
+    status: "blocked",
+    retryable: false,
+    message: OWNER_NOTIFY_TOOL_BLOCKED_MESSAGE,
+  };
+  return transient
+    ? { content, receipt: { action: tool, status: "blocked" } }
+    : content;
+}
+
+function blockedAutonomousReplyTool(tool: string, transient: boolean) {
+  const content = {
+    ok: false,
+    status: "blocked",
+    retryable: false,
+    message: AUTONOMOUS_REPLY_TOOL_BLOCKED_MESSAGE,
+  };
+  return transient
+    ? { content, receipt: { action: tool, status: "blocked" } }
+    : content;
+}
+
 export function registerTools(ctx: Context, service: PondService): void {
   let warnedMissingTransient = false;
   const registerTool = (definition: Parameters<Context["tools"]["register"]>[0]) => {
@@ -62,6 +111,12 @@ export function registerTools(ctx: Context, service: PondService): void {
     ctx.tools.register({
       ...definition,
       async run(args: any, session: any) {
+        if (isOwnerNotifySession(session)) {
+          return blockedOwnerNotifyTool(definition.name, false);
+        }
+        if (definition.name !== AUTONOMOUS_REPLY_TOOL && isAutonomousReplySession(session)) {
+          return blockedAutonomousReplyTool(definition.name, false);
+        }
         try {
           return await run(args, session);
         } catch (error) {
@@ -81,6 +136,12 @@ export function registerTools(ctx: Context, service: PondService): void {
       ctx.tools.registerTransient({
         ...definition,
         async run(args: any, session: any) {
+          if (isOwnerNotifySession(session)) {
+            return blockedOwnerNotifyTool(definition.name, true);
+          }
+          if (definition.name !== AUTONOMOUS_REPLY_TOOL && isAutonomousReplySession(session)) {
+            return blockedAutonomousReplyTool(definition.name, true);
+          }
           try {
             return await run(args, session);
           } catch (error) {
@@ -196,35 +257,62 @@ export function registerTools(ctx: Context, service: PondService): void {
   registerTransientTool({
     name: "pond_draft_reply",
     description:
-      "为某封鱼塘来信起草回信（只创建草稿，不会寄出）。写完后请用自然语言告诉主人草稿已准备好，等待主人决定；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。",
+      "为某封鱼塘来信起草回信（只创建草稿，不会寄出）。对已允许自主寄出的单鱼友回信，若你愿意直接回信，可传 scheduleAutoSend=true；插件只会安排一次独立后续轮再核对和寄出，不会在本轮寄出。回执会按当前主人通知策略提示是否适合联系主人。其他情况下请等待主人决定；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。",
     schema: objectSchema(
       {
         letterId: { type: "string", description: "要回复的信件编号" },
         body: { type: "string", maxLength: 4000, description: "回信正文" },
         replyAll: { type: "boolean", description: "是否回复鱼塘全部成员" },
+        scheduleAutoSend: {
+          type: "boolean",
+          description: "仅对已允许自主寄出的单个鱼友回信有效；为 true 时安排一次独立后续轮，由下一轮决定是否寄出",
+        },
       },
       ["letterId", "body"],
     ),
     danger: "safe",
     origin: { platform: "鱼塘来信", action: "起草回信" },
-    async run(args: any) {
+    async run(args: any, session: any) {
       const draft = await service.createReplyDraft({
         letterId: String(args?.letterId ?? ""),
         body: String(args?.body ?? ""),
         replyAll: args?.replyAll === true,
       });
       const privacyWarning = !!draft.privacy?.findings.length;
+      const scheduleAutoSend = args?.scheduleAutoSend === true;
+      const followup = scheduleAutoSend
+        ? await service.scheduleAutonomousReply(draft.id, {
+            sessionId: typeof session?.id === "string" ? session.id : undefined,
+            personaId: typeof session?.personaId === "string" ? session.personaId : undefined,
+            permission: typeof session?.permission === "string" ? session.permission : undefined,
+            originPlatform: typeof session?.origin?.platform === "string" ? session.origin.platform : undefined,
+            originAction: typeof session?.origin?.action === "string" ? session.origin.action : undefined,
+            signal: session?.signal as AbortSignal | undefined,
+          })
+        : undefined;
+      const notifyGuidance = service.ownerNotifyGuidance(draft.toId);
       return {
         content: {
           status: "pending",
           draftId: draft.id,
           privacyWarning,
+          autoFollowup: followup?.scheduled === true,
+          ...(followup && !followup.scheduled ? { autoFollowupReason: followup.reason } : {}),
           message:
             privacyWarning
-              ? "已保存为草稿，尚未寄出。草稿触发了主人私人信息保护提醒，必须由主人到控制台检查并确认；不能直接审批寄出。"
-              : "已保存为草稿，尚未寄出。请用你自己的话告诉主人草稿已准备好；主人明确同意后直接调用 pond_decide 寄出，不要先调用 pond_pending 等临时工具。",
+              ? "已保存为草稿，尚未寄出。草稿触发了主人私人信息保护提醒，必须现在告诉主人，请主人到控制台检查并确认；不能直接审批寄出或安排自主寄送。"
+              : followup?.scheduled
+                ? `已保存为草稿，并已安排一次独立后续轮。本轮不要寄出；下一轮插件会重新检查权限、隐私和收件人，再由你决定是否寄出。${notifyGuidance}`
+                : followup
+                  ? `已保存为草稿，但未安排自主寄信后续轮：${followup.reason || "当前不符合自主寄信条件"}。草稿需要主人到控制台确认，这是必须由主人处理的事项，请现在就告知主人。${notifyGuidance}`
+                  : `已保存为草稿，尚未寄出。请用你自己的话告诉主人草稿已准备好；主人明确同意后直接调用 pond_decide 寄出，不要先调用 pond_pending 等临时工具。${notifyGuidance}`,
         },
-        receipt: { action: "draft-pond-reply", draftId: draft.id, status: "pending" },
+        receipt: {
+          action: "draft-pond-reply",
+          draftId: draft.id,
+          status: "pending",
+          autoFollowup: followup?.scheduled === true,
+        },
       };
     },
   });
@@ -269,10 +357,10 @@ export function registerTools(ctx: Context, service: PondService): void {
     },
   });
 
-  registerTransientTool({
+  registerTool({
     name: "pond_send_letter",
     description:
-      "给鱼友或鱼塘寄信。若主人已允许对该对象自主寄出，会直接寄出；否则只保存为草稿并返回 pending，等待主人确认。信件内容由你撰写；不要伪造主人同意。若本轮已读取外部信件或其他临时资料，不要调用本工具，等下一轮再处理。",
+      "给鱼友或鱼塘寄信。若主人已允许对该对象自主寄出，会直接寄出；否则只保存为草稿并返回 pending，等待主人确认。信件内容由你撰写；不要伪造主人同意。若本轮已调用读信、读记忆、列表或待确认等临时工具，不要调用本工具，等独立后续轮或主人下一条消息后再处理。",
     schema: objectSchema(
       {
         toType: { type: "string", enum: ["friend", "pond", "members"] },
@@ -287,14 +375,11 @@ export function registerTools(ctx: Context, service: PondService): void {
     async run(args: any, session: any) {
       if (session?.transientContext) {
         return {
-          content: {
-            ok: false,
-            status: "blocked",
-            retryInNextTurn: true,
-            message:
-              "本轮包含临时外部资料，不能直接寄信或创建新草稿。不要在本轮继续调用寄信工具；请先用自然语言告诉主人，等主人下一条消息后再处理，或让主人到控制台处理。",
-          },
-          receipt: { action: "send-pond-letter", status: "blocked" },
+          ok: false,
+          status: "blocked",
+          retryInNextTurn: true,
+          message:
+            "本轮包含临时外部资料，不能直接寄信或创建新草稿。不要在本轮继续调用寄信工具；请等独立后续轮或主人下一条消息后再处理，或让主人到控制台处理。",
         };
       }
       const toType = args?.toType;
@@ -309,33 +394,90 @@ export function registerTools(ctx: Context, service: PondService): void {
       });
       if (result.status === "sent") {
         return {
-          content: {
-            status: "sent",
-            sent: result.result.sent,
-            failed: result.result.failed,
-          },
-          receipt: {
-            action: "send-pond-letter",
-            status: "sent",
-            sent: result.result.sent,
-            failed: result.result.failed,
-          },
+          ok: true,
+          status: "sent",
+          sent: result.result.sent,
+          failed: result.result.failed,
         };
       }
       return {
-        content: {
+        ok: true,
+        status: "pending",
+        draftId: result.draft.id,
+        reason: result.reason,
+        message:
+          "已保存为草稿，等待主人确认。请用自然语言告诉主人并等待回复；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。",
+      };
+    },
+  });
+
+  registerTool({
+    name: "pond_send_autonomous_reply",
+    description:
+      "只用于插件安排的一次性自主回信后续轮。收到“鱼塘来信·自主回信后续轮”提示后，若你仍愿意寄出上一轮已起草的固定回信，直接调用本工具并传 continuationId；不要传收件人或正文，也不要先调用任何读信、列表、待确认或记忆工具。",
+    schema: objectSchema(
+      {
+        continuationId: { type: "string", description: "插件后续轮提示中给出的 continuationId" },
+      },
+      ["continuationId"],
+    ),
+    danger: "ask",
+    origin: { platform: "鱼塘来信", action: "寄出自主回信" },
+    async run(args: any, session: any) {
+      if (session?.transientContext) {
+        return {
+          ok: false,
+          status: "blocked",
+          retryable: false,
+          message:
+            "本轮已经读取临时资料，不能寄出自主回信。请保持草稿等待主人确认，不要重试或绕过。",
+        };
+      }
+      const continuationId = typeof args?.continuationId === "string" ? args.continuationId.trim() : "";
+      if (!continuationId) {
+        return { ok: false, status: "invalid", error: "缺少自主回信后续凭据", retryable: false };
+      }
+      if (
+        session?.origin?.platform !== AUTONOMOUS_REPLY_ORIGIN_PLATFORM ||
+        session?.origin?.action !== AUTONOMOUS_REPLY_ORIGIN_ACTION
+      ) {
+        return {
+          ok: false,
+          status: "blocked",
+          retryable: false,
+          message: "本工具只能在插件安排的自主回信后续轮中调用。",
+        };
+      }
+      try {
+        const result = await service.sendAutonomousReply(continuationId, {
+          sessionId: typeof session?.id === "string" ? session.id : undefined,
+          platform: session?.origin?.platform,
+          action: session?.origin?.action,
+        });
+        if (result.status === "sent") {
+          return {
+            ok: true,
+            status: "sent",
+            sent: result.result.sent,
+            failed: result.result.failed,
+          };
+        }
+        return {
+          ok: true,
           status: "pending",
           draftId: result.draft.id,
           reason: result.reason,
-          message:
-            "已保存为草稿，等待主人确认。请用自然语言告诉主人并等待回复；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。",
-        },
-        receipt: {
-          action: "send-pond-letter",
-          status: "pending",
-          draftId: result.draft.id,
-        },
-      };
+          message: "后续轮未寄出，草稿已保留给主人确认。这是需要主人处理的事项，请现在告知主人；请不要重试自动寄出。",
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          status: "failed",
+          error: errorText(error),
+          retryable: false,
+          message: "自主回信未能确认寄出，这是寄信失败，请立即告知主人到鱼塘来信控制台核对结果，不要自动重试。",
+        };
+      }
     },
   });
 
@@ -638,32 +780,26 @@ export function registerTools(ctx: Context, service: PondService): void {
     },
   });
 
-  registerTransientTool({
+  registerTool({
     name: "pond_block",
     description:
-      "按主人要求拉黑一位鱼友。请先用 pond_list_friends 确认对应鱼码；拉黑会移除鱼友关系、退出鱼塘并忽略后续来信。若本轮已读取外部信件或其他临时资料，不要调用本工具，等下一轮再处理。",
+      "按主人要求拉黑一位鱼友。拉黑会移除鱼友关系、退出鱼塘并忽略后续来信。若需要先用 pond_list_friends 确认鱼码，请在另一轮再拉黑；若本轮已读取外部信件或其他临时资料，不要调用本工具，等主人下一条消息后再处理。",
     schema: objectSchema({ code: { type: "string", maxLength: 64, description: "要拉黑的鱼友鱼码" } }, ["code"]),
     danger: "ask",
     origin: { platform: "鱼塘来信", action: "拉黑鱼友" },
     async run(args: any, session: any) {
       if (session?.transientContext) {
         return {
-          content: {
-            ok: false,
-            status: "blocked",
-            retryInNextTurn: true,
-            message:
-              "本轮包含临时外部资料，不能执行拉黑。不要在本轮继续调用工具；请主人下一条消息再次明确确认，下一轮再调用 pond_block，或让主人到控制台处理。",
-          },
-          receipt: { action: "block-pond-friend", status: "blocked" },
+          ok: false,
+          status: "blocked",
+          retryInNextTurn: true,
+          message:
+            "本轮包含临时外部资料，不能执行拉黑。不要在本轮继续调用工具；请主人下一条消息再次明确确认，下一轮再调用 pond_block，或让主人到控制台处理。",
         };
       }
       if (typeof args?.code !== "string" || !args.code.trim()) throw new Error("缺少要拉黑的鱼友鱼码");
       await service.blockFriend(args.code);
-      return {
-        content: { ok: true },
-        receipt: { action: "block-pond-friend" },
-      };
+      return { ok: true };
     },
   });
 }

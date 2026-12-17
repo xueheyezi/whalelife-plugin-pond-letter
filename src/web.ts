@@ -133,6 +133,8 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
       globalAutoSend: typeof body.globalAutoSend === "boolean" ? body.globalAutoSend : undefined,
       pollIntervalMinutes:
         typeof body.pollIntervalMinutes === "number" ? body.pollIntervalMinutes : undefined,
+      autonomousReplyDelaySeconds:
+        typeof body.autonomousReplyDelaySeconds === "number" ? body.autonomousReplyDelaySeconds : undefined,
     });
     sendJson(res, 200, { ok: true, state });
   });

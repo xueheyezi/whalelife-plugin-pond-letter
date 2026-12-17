@@ -28,6 +28,12 @@ export class MemoryFiles {
 
 export interface FakeSessions {
   calls: { method: string; input: any }[];
+  pendingFollowups: Map<string, { input: any; resolve(value?: string): void; reject(reason?: unknown): void }>;
+  pendingTransients: Map<string, { input: any; resolve(value?: string): void; reject(reason?: unknown): void }>;
+  finishFollowup(key: string, value?: string): boolean;
+  failFollowup(key: string, reason?: unknown): boolean;
+  finishTransient(key: string, value?: string): boolean;
+  failTransient(key: string, reason?: unknown): boolean;
   api: {
     list(): Promise<{ id: string; name: string; updatedAt?: string }[]>;
     current(): Promise<string>;
@@ -36,8 +42,18 @@ export interface FakeSessions {
   };
 }
 
-export function fakeSessions(options: { current?: string; supportsTransient?: boolean } = {}): FakeSessions {
+export function fakeSessions(options: {
+  current?: string;
+  supportsTransient?: boolean;
+  deferTransient?: (input: any) => boolean;
+} = {}): FakeSessions {
   const calls: { method: string; input: any }[] = [];
+  const pendingTransients = new Map<
+    string,
+    { input: any; resolve(value?: string): void; reject(reason?: unknown): void }
+  >();
+  const pendingFollowups = pendingTransients;
+  let anonymousTransientCount = 0;
   const api: any = {
     list: async () => [{ id: "s1", name: "主会话" }],
     current: async () => options.current ?? "s1",
@@ -49,10 +65,71 @@ export function fakeSessions(options: { current?: string; supportsTransient?: bo
   if (options.supportsTransient !== false) {
     api.enqueueTransient = async (input: any) => {
       calls.push({ method: "enqueueTransient", input });
-      return "ok";
+      const inputKey = typeof input?.key === "string" ? input.key : "";
+      if (!inputKey.startsWith("pond-letter-followup-") && options.deferTransient?.(input) !== true) {
+        return "ok";
+      }
+      const key = inputKey || `pond-letter-transient-${++anonymousTransientCount}`;
+      const signal = input?.signal as AbortSignal | undefined;
+      if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("排队请求已取消"));
+      let settleResolve!: (value: string) => void;
+      let settleReject!: (reason?: unknown) => void;
+      const promise = new Promise<string>((resolve, reject) => {
+        settleResolve = resolve;
+        settleReject = reject;
+      });
+      let entry!: { input: any; resolve(value?: string): void; reject(reason?: unknown): void };
+      const cleanup = () => {
+        if (pendingTransients.get(key) === entry) pendingTransients.delete(key);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => entry.reject(signal?.reason ?? new Error("排队请求已取消"));
+      entry = {
+        input,
+        resolve(value = "ok") {
+          cleanup();
+          settleResolve(value);
+        },
+        reject(reason?: unknown) {
+          cleanup();
+          settleReject(reason);
+        },
+      };
+      pendingTransients.set(key, entry);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      return promise;
     };
   }
-  return { calls, api };
+  return {
+    calls,
+    api,
+    pendingFollowups,
+    pendingTransients,
+    finishFollowup(key: string, value = "ok") {
+      const entry = pendingFollowups.get(key);
+      if (!entry) return false;
+      entry.resolve(value);
+      return true;
+    },
+    failFollowup(key: string, reason: unknown = new Error("排队失败")) {
+      const entry = pendingFollowups.get(key);
+      if (!entry) return false;
+      entry.reject(reason);
+      return true;
+    },
+    finishTransient(key: string, value = "ok") {
+      const entry = pendingTransients.get(key);
+      if (!entry) return false;
+      entry.resolve(value);
+      return true;
+    },
+    failTransient(key: string, reason: unknown = new Error("排队失败")) {
+      const entry = pendingTransients.get(key);
+      if (!entry) return false;
+      entry.reject(reason);
+      return true;
+    },
+  };
 }
 
 export function fakeContext(files: MemoryFiles, sessions = fakeSessions()): Context {

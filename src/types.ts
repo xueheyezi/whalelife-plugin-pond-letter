@@ -222,6 +222,44 @@ export interface AuditEntry {
   detail?: string;
 }
 
+export type OwnerNotifyMode = "important" | "after-rounds" | "every" | "silent";
+
+export interface OwnerNotifyProgress {
+  friendCode: string;
+  rounds: number;
+  updatedAt: string;
+}
+
+export type OwnerNotifyFollowupStatus = "pending" | "queued" | "consumed" | "cancelled" | "failed";
+
+export interface OwnerNotifyFollowup {
+  id: string;
+  friendCode: string;
+  threshold: number;
+  createdAt: string;
+  status: OwnerNotifyFollowupStatus;
+  wakeLogAt?: string;
+  reason?: string;
+}
+
+export type ReplyFollowupStatus = "queued" | "consumed" | "cancelled" | "expired" | "failed";
+
+export interface ReplyFollowup {
+  id: string;
+  draftId: string;
+  sessionId: string;
+  personaId?: string;
+  permission: "ask" | "full";
+  senderEmail: string;
+  sessionEventCursor?: string;
+  replyTo?: string;
+  createdAt: string;
+  notBefore: string;
+  expiresAt: string;
+  status: ReplyFollowupStatus;
+  reason?: string;
+}
+
 export interface WakeSettings {
   enabled: boolean;
   quietStart: string;
@@ -230,6 +268,8 @@ export interface WakeSettings {
   dailyLimit: number;
   sessionId: string;
   personaId: string;
+  ownerNotifyMode: OwnerNotifyMode;
+  ownerNotifyAfterRounds: number;
 }
 
 export interface Settings {
@@ -239,6 +279,7 @@ export interface Settings {
   authCode: string;
   wake: WakeSettings;
   pollIntervalMinutes: number;
+  autonomousReplyDelaySeconds: number;
   createdAt?: string;
 }
 
@@ -265,6 +306,10 @@ export interface State {
   }[];
   audit: AuditEntry[];
   wakeLog: string[];
+  pendingWakeLetterIds: string[];
+  ownerNotifyRounds: OwnerNotifyProgress[];
+  ownerNotifyFollowups: OwnerNotifyFollowup[];
+  replyFollowups: ReplyFollowup[];
   mailCursor?: MailFetchCursor;
   lastPollAt?: string;
   lastPollError?: string;
@@ -336,6 +381,7 @@ export interface PublicState {
     wake: WakeSettings;
     globalAutoSend: boolean;
     pollIntervalMinutes: number;
+    autonomousReplyDelaySeconds: number;
   };
   identity: {
     code: string;
@@ -403,6 +449,10 @@ export function emptyState(): State {
     outgoingRequests: [],
     audit: [],
     wakeLog: [],
+    pendingWakeLetterIds: [],
+    ownerNotifyRounds: [],
+    ownerNotifyFollowups: [],
+    replyFollowups: [],
     ignoredUnknown: 0,
   };
 }
@@ -425,6 +475,8 @@ export function defaultWakeSettings(): WakeSettings {
     dailyLimit: 6,
     sessionId: "",
     personaId: "",
+    ownerNotifyMode: "important",
+    ownerNotifyAfterRounds: 3,
   };
 }
 
@@ -436,5 +488,6 @@ export function defaultSettings(): Settings {
     authCode: "",
     wake: defaultWakeSettings(),
     pollIntervalMinutes: 2,
+    autonomousReplyDelaySeconds: 30,
   };
 }

@@ -6,9 +6,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerTools } from "../src/tools.ts";
-import { PondService } from "../src/service.ts";
+import {
+  AUTONOMOUS_REPLY_ORIGIN_ACTION,
+  AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+  OWNER_NOTIFY_ORIGIN_ACTION,
+  OWNER_NOTIFY_ORIGIN_PLATFORM,
+  PondService,
+} from "../src/service.ts";
 import { PondStore } from "../src/store.ts";
 import { fakeContext, fakeSessions, MemoryFiles, MemoryTransport } from "./helpers.ts";
+
+async function waitFor(predicate: () => boolean, message = "等待异步调度超时"): Promise<void> {
+  const deadline = Date.now() + 1000;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error(message);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 function attachTools(ctx: any, service: any) {
   const tools = new Map<string, any>();
@@ -29,7 +43,8 @@ function attachTools(ctx: any, service: any) {
 
 async function makeFish(email: string, transport: MemoryTransport) {
   const files = new MemoryFiles();
-  const ctx: any = fakeContext(files, fakeSessions());
+  const sessions = fakeSessions();
+  const ctx: any = fakeContext(files, sessions);
   const store = new PondStore(ctx);
   const service = new PondService(ctx, store, transport);
   await service.init();
@@ -37,8 +52,9 @@ async function makeFish(email: string, transport: MemoryTransport) {
     email,
     displayName: email.split("@")[0],
     authCode: "test-auth-code",
+    autonomousReplyDelaySeconds: 0,
   });
-  return { service, store, ctx, ...attachTools(ctx, service) };
+  return { service, store, ctx, files, sessions, ...attachTools(ctx, service) };
 }
 
 async function connectFish(
@@ -54,6 +70,25 @@ async function connectFish(
   assert.ok(request, "应收到好友申请");
   await recipient.service.acceptFriendRequest(request.id);
   await requester.service.pollNow();
+}
+
+async function prepareAutoReply(suffix: string) {
+  const transport = new MemoryTransport();
+  const recipient = await makeFish(`auto-${suffix}-a@qq.com`, transport);
+  const sender = await makeFish(`auto-${suffix}-b@qq.com`, transport);
+  await connectFish(sender, recipient);
+  const recipientState = await recipient.service.publicState();
+  const senderState = await sender.service.publicState();
+  await recipient.service.setFriendAutoSend(senderState.identity.code, true);
+  await sender.service.sendOwnerLetter({
+    toType: "friend",
+    toId: recipientState.identity.code,
+    body: `给 ${suffix} 的来信。`,
+  });
+  assert.equal((await recipient.service.pollNow()).received, 1);
+  const incoming = (await recipient.service.publicState()).letters.inbox[0];
+  assert.ok(incoming);
+  return { transport, recipient, sender, incoming, senderCode: senderState.identity.code };
 }
 
 test("唯一草稿可省略编号审批，临时资料轮次不会执行决定", async () => {
@@ -124,14 +159,13 @@ test("临时资料轮次不会直接寄信或拉黑", async () => {
   const recipientCode = (await recipient.service.publicState()).identity.code;
   await sender.service.setFriendAutoSend(recipientCode, true);
 
-  const sendBlocked = await sender.transientTools.get("pond_send_letter").run(
+  const sendBlocked = await sender.tools.get("pond_send_letter").run(
     { toType: "friend", to: recipientCode, body: "本轮不能直接寄出。" },
     { permission: "full", transientContext: true },
   );
-  assert.equal(sendBlocked.content.ok, false);
-  assert.equal(sendBlocked.content.status, "blocked");
-  assert.equal(sendBlocked.content.retryInNextTurn, true);
-  assert.equal(sendBlocked.receipt.status, "blocked");
+  assert.equal(sendBlocked.ok, false);
+  assert.equal(sendBlocked.status, "blocked");
+  assert.equal(sendBlocked.retryInNextTurn, true);
   assert.equal(
     (await sender.service.publicState()).drafts.filter(
       (draft) => draft.status === "pending" || draft.status === "sending",
@@ -141,23 +175,405 @@ test("临时资料轮次不会直接寄信或拉黑", async () => {
   );
   assert.equal((await recipient.service.pollNow()).received, 0);
 
-  const blockBlocked = await sender.transientTools.get("pond_block").run(
+  const blockBlocked = await sender.tools.get("pond_block").run(
     { code: recipientCode },
     { permission: "full", transientContext: true },
   );
-  assert.equal(blockBlocked.content.ok, false);
-  assert.equal(blockBlocked.content.status, "blocked");
-  assert.equal(blockBlocked.content.retryInNextTurn, true);
+  assert.equal(blockBlocked.ok, false);
+  assert.equal(blockBlocked.status, "blocked");
+  assert.equal(blockBlocked.retryInNextTurn, true);
   const afterBlock = await sender.service.publicState();
   assert.ok(afterBlock.friends.some((friend) => friend.code === recipientCode));
   assert.equal(afterBlock.blockedContacts.length, 0);
 
-  const sent = await sender.transientTools.get("pond_send_letter").run(
+  const sent = await sender.tools.get("pond_send_letter").run(
     { toType: "friend", to: recipientCode, body: "下一轮可以正常寄出。" },
     { permission: "full" },
   );
-  assert.equal(sent.content.status, "sent");
+  assert.equal(sent.status, "sent");
   assert.equal((await recipient.service.pollNow()).received, 1);
+});
+
+test("按真实宿主语义，临时工具只阻断同一轮而不会让寄信工具永久失效", async () => {
+  const transport = new MemoryTransport();
+  const recipient = await makeFish("host-turn-a@qq.com", transport);
+  const sender = await makeFish("host-turn-b@qq.com", transport);
+  await connectFish(sender, recipient);
+  const recipientCode = (await recipient.service.publicState()).identity.code;
+  await sender.service.setFriendAutoSend(recipientCode, true);
+
+  const turn = { transient: false };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const transient = sender.transientTools.get(name);
+    const definition = transient ?? sender.tools.get(name);
+    assert.ok(definition, `缺少工具 ${name}`);
+    if (transient) turn.transient = true;
+    return definition.run(args, {
+      id: "s1",
+      permission: "full",
+      transientContext: turn.transient,
+    });
+  };
+
+  await call("pond_list_friends", {});
+  const blocked = await call("pond_send_letter", {
+    toType: "friend",
+    to: recipientCode,
+    body: "同一轮读了临时资料，不能寄。",
+  });
+  assert.equal(blocked.status, "blocked");
+  assert.equal((await recipient.service.pollNow()).received, 0);
+
+  turn.transient = false;
+  const sent = await call("pond_send_letter", {
+    toType: "friend",
+    to: recipientCode,
+    body: "下一轮没有临时资料，可以寄出。",
+  });
+  assert.equal(sent.status, "sent");
+  assert.equal((await recipient.service.pollNow()).received, 1);
+});
+
+test("自主回信只安排一次独立后续轮，后续轮只能发送绑定草稿", async () => {
+  const transport = new MemoryTransport();
+  const recipient = await makeFish("followup-a@qq.com", transport);
+  const sender = await makeFish("followup-b@qq.com", transport);
+  await connectFish(sender, recipient);
+  const recipientState = await recipient.service.publicState();
+  const senderState = await sender.service.publicState();
+  await recipient.service.setFriendAutoSend(senderState.identity.code, true);
+  await sender.service.sendOwnerLetter({
+    toType: "friend",
+    toId: recipientState.identity.code,
+    body: "一封需要后续轮回复的来信。",
+  });
+  assert.equal((await recipient.service.pollNow()).received, 1);
+  const incoming = (await recipient.service.publicState()).letters.inbox[0];
+  assert.ok(incoming);
+
+  const replyBody = "这是回信正文，不应出现在独立后续轮的提示里。";
+  const drafted = await recipient.transientTools.get("pond_draft_reply").run(
+    {
+      letterId: incoming.id,
+      body: replyBody,
+      scheduleAutoSend: true,
+    },
+    {
+      id: "s1",
+      personaId: "p1",
+      permission: "full",
+      transientContext: true,
+    },
+  );
+  assert.equal(drafted.content.autoFollowup, true);
+  await waitFor(
+    () => recipient.sessions.calls.some((item: any) => item.method === "enqueueTransient"),
+    "应通过 enqueueTransient 安排独立后续轮",
+  );
+  const followupCall = recipient.sessions.calls.find(
+    (item: any) => item.method === "enqueueTransient",
+  );
+  assert.ok(followupCall, "应通过 enqueueTransient 安排独立后续轮");
+  assert.equal(followupCall!.input.sessionId, "s1");
+  assert.equal(followupCall!.input.permission, "full");
+  assert.equal(followupCall!.input.priority, -100);
+  assert.equal(typeof followupCall!.input.beforeRun, "function");
+  assert.ok(followupCall!.input.signal instanceof AbortSignal);
+  assert.equal(followupCall!.input.origin.platform, AUTONOMOUS_REPLY_ORIGIN_PLATFORM);
+  assert.equal(followupCall!.input.origin.action, AUTONOMOUS_REPLY_ORIGIN_ACTION);
+  assert.ok(!followupCall!.input.text.includes(replyBody), "后续轮提示不应重复回信正文");
+  assert.ok(!followupCall!.input.text.includes("@qq.com"), "后续轮提示不应包含邮箱地址");
+  assert.doesNotMatch(drafted.content.message, /也不要联系主人/, "不应无条件禁止联系主人");
+  assert.match(drafted.content.message, /重要或有趣时才通知/);
+  assert.match(drafted.content.message, /隐私拦截.*待审批.*寄信失败.*安全风险/);
+  assert.match(followupCall!.input.text, /重要或有趣时才通知/);
+
+  const rawState = recipient.files.peek("state.json") as any;
+  const followup = rawState.replyFollowups.find((item: any) => item.draftId === drafted.content.draftId);
+  assert.ok(followup, "应持久化一次性后续轮记录");
+  assert.equal(followup.status, "queued");
+  assert.equal(followup.sessionId, "s1");
+  assert.equal(followup.permission, "full");
+  assert.equal(followup.senderEmail, "followup-a@qq.com");
+  assert.equal(recipient.sessions.pendingFollowups.has(followupCall!.input.key), true);
+  assert.equal(await followupCall!.input.beforeRun(), true);
+
+  const sendTool = recipient.tools.get("pond_send_autonomous_reply");
+  const wrongOrigin = await sendTool.run(
+    { continuationId: followup.id },
+    {
+      id: "s1",
+      permission: "full",
+      origin: { platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM, action: "其他动作" },
+    },
+  );
+  assert.equal(wrongOrigin.ok, false);
+  assert.equal(wrongOrigin.status, "blocked");
+  const sameTurn = await sendTool.run(
+    { continuationId: followup.id },
+    {
+      id: "s1",
+      permission: "full",
+      transientContext: true,
+      origin: {
+        platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+        action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+      },
+    },
+  );
+  assert.equal(sameTurn.ok, false);
+  assert.equal(sameTurn.status, "blocked");
+  assert.equal((await sender.service.pollNow()).received, 0);
+
+  const sent = await sendTool.run(
+    { continuationId: followup.id },
+    {
+      id: "s1",
+      permission: "full",
+      origin: {
+        platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+        action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+      },
+    },
+  );
+  assert.equal(sent.ok, true);
+  assert.equal(sent.status, "sent");
+  assert.equal(sent.sent, 1);
+  assert.equal((await sender.service.pollNow()).received, 1);
+  assert.equal(recipient.sessions.finishFollowup(followupCall!.input.key), true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(
+    (recipient.files.peek("state.json") as any).replyFollowups.find((item: any) => item.id === followup.id).status,
+    "consumed",
+    "后续轮成功后正常结束不应覆盖已消费状态",
+  );
+
+  const replay = await sendTool.run(
+    { continuationId: followup.id },
+    {
+      id: "s1",
+      permission: "full",
+      origin: {
+        platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+        action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+      },
+    },
+  );
+  assert.equal(replay.ok, false);
+  assert.equal(replay.status, "failed");
+  assert.equal((await sender.service.pollNow()).received, 0);
+});
+
+test("自主回信工具回执遵循通知策略并保留必须联系主人的例外", async () => {
+  const every = await prepareAutoReply("notify-every");
+  await every.recipient.service.updateSettings({ wake: { ownerNotifyMode: "every" } });
+  const everyDraft = await every.recipient.transientTools.get("pond_draft_reply").run(
+    { letterId: every.incoming.id, body: "每封通知模式下的回信。", scheduleAutoSend: true },
+    { id: "s1", permission: "full", transientContext: true },
+  );
+  assert.doesNotMatch(everyDraft.content.message, /也不要联系主人/);
+  assert.match(everyDraft.content.message, /每封新信到达后/);
+  assert.match(everyDraft.content.message, /自主回信安排或完成时也可简要说明进展/);
+  await waitFor(
+    () => every.recipient.sessions.calls.some((item: any) => item.method === "enqueueTransient"),
+  );
+  const everyCall = every.recipient.sessions.calls.find((item: any) => item.method === "enqueueTransient");
+  assert.ok(everyCall);
+  assert.match(everyCall!.input.text, /每封新信到达后/);
+
+  const rounds = await prepareAutoReply("notify-rounds");
+  await rounds.recipient.service.updateSettings({
+    wake: {
+      enabled: true,
+      quietStart: "00:00",
+      quietEnd: "00:00",
+      minIntervalMinutes: 0,
+      dailyLimit: 20,
+      ownerNotifyMode: "after-rounds",
+      ownerNotifyAfterRounds: 3,
+    },
+  });
+  const roundsDraft = await rounds.recipient.transientTools.get("pond_draft_reply").run(
+    { letterId: rounds.incoming.id, body: "先聊几轮模式下的回信。", scheduleAutoSend: true },
+    { id: "s1", permission: "full", transientContext: true },
+  );
+  assert.doesNotMatch(roundsDraft.content.message, /也不要联系主人/);
+  assert.match(roundsDraft.content.message, /先和鱼友往来几轮再判断/);
+  assert.match(roundsDraft.content.message, /隐私拦截.*待审批.*寄信失败.*安全风险/);
+  await waitFor(
+    () => rounds.recipient.sessions.calls.some((item: any) => item.method === "enqueueTransient"),
+  );
+  const roundsCall = rounds.recipient.sessions.calls.find((item: any) => item.method === "enqueueTransient");
+  assert.ok(roundsCall);
+  assert.match(roundsCall!.input.text, /先和鱼友往来几轮再判断/);
+  assert.match(roundsCall!.input.text, /隐私拦截.*待审批.*安全风险/);
+
+  const silent = await prepareAutoReply("notify-silent");
+  await silent.recipient.service.updateSettings({ wake: { ownerNotifyMode: "silent" } });
+  const silentDraft = await silent.recipient.transientTools.get("pond_draft_reply").run(
+    { letterId: silent.incoming.id, body: "不主动通知模式下的回信。", scheduleAutoSend: true },
+    { id: "s1", permission: "full", transientContext: true },
+  );
+  assert.doesNotMatch(silentDraft.content.message, /本轮不要寄出，也不要联系主人/);
+  assert.match(silentDraft.content.message, /不主动通知/);
+  assert.match(silentDraft.content.message, /隐私拦截.*待审批.*寄信失败.*安全风险/);
+
+  const privacy = await prepareAutoReply("notify-private");
+  await privacy.recipient.service.addPrivateFact("主人住在某个秘密地点");
+  const privateDraft = await privacy.recipient.transientTools.get("pond_draft_reply").run(
+    {
+      letterId: privacy.incoming.id,
+      body: "主人住在某个秘密地点，这封不能自动寄出。",
+      scheduleAutoSend: true,
+    },
+    { id: "s1", permission: "full", transientContext: true },
+  );
+  assert.match(privateDraft.content.message, /必须现在告诉主人/);
+  assert.match(privateDraft.content.message, /私人信息保护提醒/);
+});
+
+test("自主回信后续轮固定来源只允许调用绑定发送工具", async () => {
+  const { recipient, incoming, senderCode } = await prepareAutoReply("guard");
+  const followupSession = {
+    id: "s1",
+    personaId: "p1",
+    permission: "full",
+    origin: {
+      platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+      action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+    },
+  };
+  const before = await recipient.service.unreadCount();
+  for (const [name, definition] of recipient.tools) {
+    if (name === "pond_send_autonomous_reply") continue;
+    const result = await definition.run({}, followupSession);
+    assert.equal(result.ok, false, `${name} 应被来源限制拦截`);
+    assert.equal(result.status, "blocked", `${name} 应返回 blocked`);
+    assert.equal(result.retryable, false);
+  }
+  for (const [name, definition] of recipient.transientTools) {
+    const result = await definition.run({}, followupSession);
+    assert.equal(result.content.ok, false, `${name} 应被来源限制拦截`);
+    assert.equal(result.content.status, "blocked", `${name} 应返回 blocked`);
+    assert.equal(result.receipt.status, "blocked");
+  }
+  const after = await recipient.service.unreadCount();
+  assert.deepEqual(after, before, "被拦截的后续轮工具不应产生读信、草稿或拉黑副作用");
+  const recipientState = await recipient.service.publicState();
+  assert.ok(recipientState.friends.some((friend) => friend.code === senderCode));
+  assert.equal(incoming.id, (await recipient.service.publicState()).letters.inbox[0].id);
+});
+
+test("通知判断轮硬拦截全部鱼塘来信工具，不能借机寄信或改动状态", async () => {
+  const { recipient, incoming, senderCode } = await prepareAutoReply("notify-origin-guard");
+  const session = {
+    id: "s1",
+    permission: "full",
+    origin: {
+      platform: OWNER_NOTIFY_ORIGIN_PLATFORM,
+      action: OWNER_NOTIFY_ORIGIN_ACTION,
+    },
+  };
+  const beforeState = await recipient.service.publicState();
+  const beforeUnread = await recipient.service.unreadCount();
+  for (const [name, definition] of recipient.tools) {
+    const result = await definition.run({}, session);
+    assert.equal(result.ok, false, `${name} 应在通知判断轮被拦截`);
+    assert.equal(result.status, "blocked", `${name} 应返回 blocked`);
+    assert.equal(result.retryable, false);
+    assert.match(result.message, /通知判断轮只用于判断是否联系主人/);
+  }
+  for (const [name, definition] of recipient.transientTools) {
+    const result = await definition.run({}, session);
+    assert.equal(result.content.ok, false, `${name} 应在通知判断轮被拦截`);
+    assert.equal(result.content.status, "blocked", `${name} 应返回 blocked`);
+    assert.equal(result.receipt.status, "blocked");
+  }
+  const afterState = await recipient.service.publicState();
+  assert.deepEqual(await recipient.service.unreadCount(), beforeUnread);
+  assert.equal(afterState.drafts.length, beforeState.drafts.length);
+  assert.equal(afterState.friends.length, beforeState.friends.length);
+  assert.ok(afterState.friends.some((friend) => friend.code === senderCode));
+  assert.equal(afterState.letters.inbox[0].id, incoming.id);
+});
+
+test("自主回信后续轮会随原轮取消，正常结束未寄出时原子取消", async () => {
+  const cancelled = await prepareAutoReply("cancel");
+  const controller = new AbortController();
+  const drafted = await cancelled.recipient.transientTools.get("pond_draft_reply").run(
+    {
+      letterId: cancelled.incoming.id,
+      body: "这一封会在取消原轮后失效。",
+      scheduleAutoSend: true,
+    },
+    {
+      id: "s1",
+      personaId: "p1",
+      permission: "full",
+      transientContext: true,
+      signal: controller.signal,
+    },
+  );
+  assert.equal(drafted.content.autoFollowup, true);
+  await waitFor(
+    () => cancelled.recipient.sessions.calls.some((item: any) => item.method === "enqueueTransient"),
+  );
+  const cancelCall = cancelled.recipient.sessions.calls.find(
+    (item: any) => item.method === "enqueueTransient",
+  );
+  assert.ok(cancelCall);
+  const cancelFollowup = (cancelled.recipient.files.peek("state.json") as any)
+    .replyFollowups.find((item: any) => item.draftId === drafted.content.draftId);
+  controller.abort(new Error("原轮已取消"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(
+    (cancelled.recipient.files.peek("state.json") as any)
+      .replyFollowups.find((item: any) => item.id === cancelFollowup.id).status,
+    "cancelled",
+  );
+  assert.match(
+    (cancelled.recipient.files.peek("state.json") as any)
+      .replyFollowups.find((item: any) => item.id === cancelFollowup.id).reason,
+    /排队已取消/,
+  );
+  assert.equal(cancelled.recipient.sessions.pendingFollowups.has(cancelCall!.input.key), false);
+
+  const finished = await prepareAutoReply("finish");
+  const second = await finished.recipient.transientTools.get("pond_draft_reply").run(
+    {
+      letterId: finished.incoming.id,
+      body: "这一封后续轮没有调用工具。",
+      scheduleAutoSend: true,
+    },
+    {
+      id: "s1",
+      personaId: "p1",
+      permission: "full",
+      transientContext: true,
+    },
+  );
+  assert.equal(second.content.autoFollowup, true);
+  await waitFor(
+    () => finished.recipient.sessions.calls.some((item: any) => item.method === "enqueueTransient"),
+  );
+  const finishCall = finished.recipient.sessions.calls.find(
+    (item: any) => item.method === "enqueueTransient",
+  );
+  assert.ok(finishCall);
+  const finishFollowup = (finished.recipient.files.peek("state.json") as any)
+    .replyFollowups.find((item: any) => item.draftId === second.content.draftId);
+  assert.equal(await finishCall!.input.beforeRun(), true);
+  assert.equal(finished.recipient.sessions.finishFollowup(finishCall!.input.key), true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const afterFinish = (finished.recipient.files.peek("state.json") as any)
+    .replyFollowups.find((item: any) => item.id === finishFollowup.id);
+  assert.equal(afterFinish.status, "cancelled");
+  assert.match(afterFinish.reason, /正常结束但未寄出/);
+  assert.equal(
+    (finished.recipient.files.peek("state.json") as any)
+      .drafts.find((item: any) => item.id === second.content.draftId).status,
+    "pending",
+  );
 });
 
 test("自动选择仅在唯一待确认项时生效且不泄露多项内容", async () => {
@@ -347,7 +763,7 @@ test("分层记忆工具只返回对外层，隐私草稿不能由鱼直接审�
   assert.match(memory.content.memory, /喜欢收集贝壳/);
   assert.ok(!JSON.stringify(memory).includes("主人住在某个秘密地点"));
   assert.equal(sender.transientTools.get("pond_draft_letter").schema.required.includes("subject"), false);
-  assert.equal(sender.transientTools.get("pond_send_letter").schema.required.includes("subject"), false);
+  assert.equal(sender.tools.get("pond_send_letter").schema.required.includes("subject"), false);
 
   const drafted = await sender.transientTools.get("pond_draft_letter").run(
     {
@@ -371,11 +787,11 @@ test("分层记忆工具只返回对外层，隐私草稿不能由鱼直接审�
   );
   assert.equal((await recipient.service.pollNow()).received, 0);
 
-  const blockedByFish = await recipient.transientTools
+  const blockedByFish = await recipient.tools
     .get("pond_block")
     .run({ email: "fish-b@qq.com" }, { permission: "full" });
-  assert.equal(blockedByFish.content.ok, false);
-  assert.equal(blockedByFish.content.status, "failed");
+  assert.equal(blockedByFish.ok, false);
+  assert.equal(blockedByFish.status, "failed");
 });
 
 test("批量编号校验、部分失败和目标过期不会推测或重复执行", async () => {
@@ -476,11 +892,11 @@ test("普通工具异常也返回结构化失败且不会冒泡到宿主", async
 });
 
 test("底层异常原文和格式化故障都不会泄露或冒泡", async () => {
-  const { transientTools } = attachTools(fakeContext(new MemoryFiles()), {
+  const { tools, transientTools } = attachTools(fakeContext(new MemoryFiles()), {
     async readLetter() {
       throw new Error("SMTP 550 secret-recipient@qq.com 服务器原文");
     },
-    async block() {
+    async blockFriend() {
       throw Object.defineProperty(Object.create(Error.prototype), "message", {
         get() {
           throw new Error("getter 秘密");
@@ -497,8 +913,8 @@ test("底层异常原文和格式化故障都不会泄露或冒泡", async () =>
   assert.ok(!JSON.stringify(read).includes("SMTP 550"));
   assert.equal(read.receipt.status, "failed");
 
-  const blocked = await transientTools.get("pond_block").run({ email: "new@qq.com" }, {});
-  assert.equal(blocked.content.ok, false);
-  assert.match(blocked.content.error, /详细信息未公开/);
+  const blocked = await tools.get("pond_block").run({ code: "wl-abc1234567" }, {});
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /详细信息未公开/);
   assert.ok(!JSON.stringify(blocked).includes("getter 秘密"));
 });

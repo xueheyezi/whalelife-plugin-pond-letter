@@ -222,9 +222,30 @@ function labelForCode(code, fallbackName = "") {
   return friendLabel(friendByCode(code), fallbackName);
 }
 
+function observedLetterTime(letter) {
+  if (!letter) return "";
+  return letter.direction === "in"
+    ? (letter.receivedAt || letter.sentAt || "")
+    : (letter.sentAt || letter.receivedAt || "");
+}
+
 function conversationTime(letter) {
-  const value = Date.parse(letter?.receivedAt || letter?.sentAt || "");
+  const value = Date.parse(observedLetterTime(letter));
   return Number.isFinite(value) ? value : 0;
+}
+
+function compareConversationAscending(a, b) {
+  const timeDiff = conversationTime(a) - conversationTime(b);
+  if (timeDiff) return timeDiff;
+  return String(a?.id || "").localeCompare(String(b?.id || ""));
+}
+
+function compareConversationDescending(a, b) {
+  return compareConversationAscending(b, a);
+}
+
+function orderedConversationLetters(letters) {
+  return Array.isArray(letters) ? [...letters].sort(compareConversationAscending) : [];
 }
 
 function fmtClock(iso) {
@@ -406,11 +427,7 @@ function renderMail() {
   clear(listNode);
 
   const source = mailView === "inbox" ? state.letters.inbox : state.letters.outbox;
-  const list = [...(source || [])].sort((a, b) => {
-    const ta = new Date(a.receivedAt || a.sentAt || 0).getTime();
-    const tb = new Date(b.receivedAt || b.sentAt || 0).getTime();
-    return tb - ta;
-  });
+  const list = [...(source || [])].sort(compareConversationDescending);
 
   if (!list.length) {
     emptyNode.textContent = mailView === "inbox" ? "收件箱还是空的。把好友卡发给朋友，互相写封信吧。" : "还没有寄出的信。";
@@ -426,7 +443,7 @@ function renderMail() {
       ? `来自 ${labelForCode(item.fromCode, item.fromName)}`
       : `寄给 ${labelForCode(item.toCode, item.toName)}`;
     const code = isInbox ? item.fromCode : item.toCode;
-    const time = fmtTime(isInbox ? item.receivedAt || item.sentAt : item.sentAt);
+    const time = fmtTime(observedLetterTime(item));
     const sanctionBadge = sanctionInlineBadge(sanctionForPeer(code));
 
     const top = el(
@@ -484,7 +501,7 @@ function renderLetterDetail(letter) {
   const toLabel = `${toName}${letter.toCode ? ` · ${letter.toCode}` : ""}`;
   const parts = [
     `${fromLabel} → ${toLabel}`,
-    fmtTime(letter.receivedAt || letter.sentAt),
+    fmtTime(observedLetterTime(letter)),
   ];
   if (letter.pondName) parts.push(`鱼塘：${letter.pondName}`);
   if (letter.status === "failed") parts.push("状态：发送失败");
@@ -597,7 +614,7 @@ function buildConversationEntries() {
     }
     entry.letters.push(letter);
     if (letter.direction === "in" && !letter.readAt) entry.unread++;
-    if (!entry.latest || conversationTime(letter) > conversationTime(entry.latest)) {
+    if (!entry.latest || compareConversationAscending(letter, entry.latest) > 0) {
       entry.latest = letter;
       if (!entry.friend) entry.name = letter.direction === "in" ? letter.fromName : letter.toName;
     }
@@ -684,7 +701,7 @@ function renderConversationList() {
           ),
           entry.unread
             ? el("span", { class: "conversation-unread", text: `${entry.unread} 未读` })
-            : el("span", { class: "conversation-item-time", text: latest ? fmtTime(latest.receivedAt || latest.sentAt) : "" })
+            : el("span", { class: "conversation-item-time", text: latest ? fmtTime(observedLetterTime(latest)) : "" })
         ),
         el("span", { class: "conversation-item-sub", text: subtitleParts.join(" · ") }),
         el("span", { class: "conversation-item-preview", text: preview }),
@@ -692,7 +709,7 @@ function renderConversationList() {
           "span",
           { class: "conversation-item-foot" },
           el("span", { text: entry.letters.length ? `共 ${entry.letters.length} 封` : "尚无书信" }),
-          latest ? el("span", { class: "conversation-item-time", text: fmtTime(latest.receivedAt || latest.sentAt) }) : null
+          latest ? el("span", { class: "conversation-item-time", text: fmtTime(observedLetterTime(latest)) }) : null
         )
       )
     );
@@ -840,7 +857,7 @@ function renderConversationDetail(conversation, { loading = false } = {}) {
   }
   let lastDay = "";
   for (const letter of conversation.letters) {
-    const when = letter.sentAt || letter.receivedAt;
+    const when = observedLetterTime(letter);
     const day = dayKey(when);
     if (day && day !== lastDay) {
       timeline.appendChild(el("div", { class: "timeline-day", text: fmtDayLabel(when) }));
@@ -861,7 +878,7 @@ function renderConversationBubble(letter, currentFriend) {
   const author = outgoing
     ? `我（${letter.fromName || state?.settings?.displayName || "鱼"}）`
     : friendLabel(currentFriend, letter.fromName);
-  const when = letter.sentAt || letter.receivedAt;
+  const when = observedLetterTime(letter);
   bubble.appendChild(
     el(
       "div",
@@ -937,7 +954,10 @@ async function loadConversation(code, { reset = false, scroll = false, silent = 
     const data = await api(`/conversation?code=${encodeURIComponent(code)}`);
     if (requestId !== conversationRequestId || selectedConversationCode !== code) return;
     conversationLoadingCode = null;
-    activeConversation = data.conversation;
+    activeConversation = {
+      ...data.conversation,
+      letters: orderedConversationLetters(data.conversation.letters),
+    };
     if (data.state) {
       const signature = JSON.stringify(data.state);
       const changed = signature !== lastRenderedStateSignature;
@@ -1946,7 +1966,7 @@ function renderReportPanel() {
 
   const letters = [...(state.letters?.inbox || [])]
     .filter((letter) => letter.fromCode === reportTargetCode)
-    .sort((a, b) => conversationTime(b) - conversationTime(a));
+    .sort(compareConversationDescending);
   const signature = [reportTargetCode, reportSourceLetterId || "", ...letters.map((letter) => letter.id)].join("|");
   if (signature !== reportLettersSignature) {
     reportLettersSignature = signature;
@@ -1979,7 +1999,7 @@ function renderReportPanel() {
             el(
               "span",
               { class: "report-letter-text" },
-              el("strong", { text: fmtTime(letter.receivedAt || letter.sentAt) }),
+              el("strong", { text: fmtTime(observedLetterTime(letter)) }),
               el("span", {
                 class: "report-letter-preview",
                 text: bodyPreview(letter.preview || letter.body || "", 160) || "（空信）",
@@ -2515,6 +2535,13 @@ function renderSecurity() {
 
 /* ---------- 设置 ---------- */
 
+function syncOwnerNotifyFields() {
+  const afterRounds = $("set-wake-notify-mode").value === "after-rounds";
+  $("set-wake-after-rounds").disabled = !afterRounds;
+  $("set-wake-after-rounds-field").classList.toggle("hidden", !afterRounds);
+  $("set-wake-after-rounds-hint").classList.toggle("hidden", !afterRounds);
+}
+
 function renderSettings({ force = false } = {}) {
   if (!state) return;
   const settings = state.settings;
@@ -2549,6 +2576,7 @@ function renderSettings({ force = false } = {}) {
   $("set-auth-code").value = "";
   $("set-poll").value = String(settings.pollIntervalMinutes ?? 2);
   $("set-global-auto").value = settings.globalAutoSend ? "true" : "false";
+  $("set-autonomous-delay").value = String(settings.autonomousReplyDelaySeconds ?? 30);
 
   const wake = settings.wake || {};
   $("set-wake-enabled").checked = !!wake.enabled;
@@ -2556,6 +2584,9 @@ function renderSettings({ force = false } = {}) {
   $("set-wake-quiet-end").value = wake.quietEnd || "07:00";
   $("set-wake-min-interval").value = String(wake.minIntervalMinutes ?? 30);
   $("set-wake-daily-limit").value = String(wake.dailyLimit ?? 6);
+  $("set-wake-notify-mode").value = wake.ownerNotifyMode || "important";
+  $("set-wake-after-rounds").value = String(wake.ownerNotifyAfterRounds ?? 3);
+  syncOwnerNotifyFields();
   sessionSelect.value = (state.sessions || []).some((session) => session.id === wake.sessionId) ? wake.sessionId : "";
   personaSelect.value = (state.personas || []).some((persona) => persona.id === wake.personaId) ? wake.personaId : "";
 
@@ -2567,21 +2598,36 @@ function settingsPayload() {
   const displayName = $("set-name").value.trim();
   if (!email) throw new Error("请填写 QQ 邮箱地址");
   if (!displayName) throw new Error("请填写鱼的显示名");
+  const autonomousReplyDelaySeconds = Number($("set-autonomous-delay").value);
+  if (
+    !Number.isFinite(autonomousReplyDelaySeconds) ||
+    autonomousReplyDelaySeconds < 0 ||
+    autonomousReplyDelaySeconds > 300
+  ) {
+    throw new Error("自主回信等待时间需为 0 到 300 秒");
+  }
 
+  const ownerNotifyMode = $("set-wake-notify-mode").value;
+  const wakePayload = {
+    enabled: $("set-wake-enabled").checked,
+    quietStart: $("set-wake-quiet-start").value,
+    quietEnd: $("set-wake-quiet-end").value,
+    minIntervalMinutes: Number($("set-wake-min-interval").value),
+    dailyLimit: Number($("set-wake-daily-limit").value),
+    sessionId: $("set-wake-session").value,
+    personaId: $("set-wake-persona").value,
+    ownerNotifyMode,
+  };
+  if (ownerNotifyMode === "after-rounds") {
+    wakePayload.ownerNotifyAfterRounds = Number($("set-wake-after-rounds").value);
+  }
   const payload = {
     email,
     displayName,
     pollIntervalMinutes: Number($("set-poll").value),
     globalAutoSend: $("set-global-auto").value === "true",
-    wake: {
-      enabled: $("set-wake-enabled").checked,
-      quietStart: $("set-wake-quiet-start").value,
-      quietEnd: $("set-wake-quiet-end").value,
-      minIntervalMinutes: Number($("set-wake-min-interval").value),
-      dailyLimit: Number($("set-wake-daily-limit").value),
-      sessionId: $("set-wake-session").value,
-      personaId: $("set-wake-persona").value,
-    },
+    autonomousReplyDelaySeconds,
+    wake: wakePayload,
   };
   const authCode = $("set-auth-code").value.trim();
   if (authCode) payload.authCode = authCode;
@@ -2780,6 +2826,7 @@ function bindEvents() {
   $("settings-form").addEventListener("change", () => {
     settingsDirty = true;
   });
+  $("set-wake-notify-mode").addEventListener("change", syncOwnerNotifyFields);
 
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;

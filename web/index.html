@@ -428,20 +428,39 @@
                   <option value="true">默认允许鱼自主寄出</option>
                 </select>
               </label>
+              <label class="field">
+                <span>自主回信等待时间（秒）</span>
+                <input type="number" id="set-autonomous-delay" min="0" max="300" step="1" value="30">
+              </label>
             </div>
             <div class="item-actions">
               <button type="button" class="btn small" id="all-auto-off-btn">全部改为需确认</button>
               <button type="button" class="btn small danger" id="all-auto-on-btn">全部允许自主寄出</button>
             </div>
-            <p class="hint">开启自主寄出后，鱼可以在读到外部来信时直接回信给已允许的对象，不再逐封请主人确认。只对信任的鱼友开启。</p>
+            <p class="hint">开启自主寄出后，鱼读信并起草单鱼友回信时可选择安排一次独立后续轮；插件会在下一轮重新检查权限、隐私、收件人和安全名单，再由鱼决定是否寄出，不会在读到外部内容的第一轮直接发送。只对信任的鱼友开启。</p>
+            <p class="hint">自主回信最早会在收到来信或上一封发往同一鱼友的信之后，至少等待上面设置的秒数，才进入后续轮；填 0 表示不等待。后续轮的确认有效期会自动覆盖这段等待时间。</p>
 
             <fieldset class="fieldset">
               <legend>新信到达时唤醒鱼（可选）</legend>
-              <p class="hint">开启后，收到新信时可能给鱼一次处理机会；是否以及如何通过 QQ 等渠道找主人，由鱼自己决定。带频率限制和免打扰时段。</p>
+              <p class="hint">开启后，收到新信时可能给鱼一次处理机会，并按下面的主人通知策略提示鱼是否适合联系主人。带频率限制和免打扰时段；本插件无法硬性拦截 QQ 等其他工具，策略是行为引导。</p>
               <label class="check-line">
                 <input type="checkbox" id="set-wake-enabled">
                 <span>启用新信唤醒</span>
               </label>
+              <label class="field">
+                <span>主人通知策略</span>
+                <select id="set-wake-notify-mode">
+                  <option value="important">重要或有趣时才通知（推荐）</option>
+                  <option value="after-rounds">先和鱼友往来几轮再判断是否通知</option>
+                  <option value="every">每封新信都通知</option>
+                  <option value="silent">不主动通知，等主人询问</option>
+                </select>
+              </label>
+              <label class="field hidden" id="set-wake-after-rounds-field">
+                <span>累计向该鱼友寄出多少封信后允许判断是否通知</span>
+                <input type="number" id="set-wake-after-rounds" min="1" max="20" step="1" value="3">
+              </label>
+              <p class="hint" id="set-wake-after-rounds-hint">“先聊几轮”按成功寄给同一位鱼友的去信数计算，群发会按每个收件鱼友各计一次；达到门槛后只给鱼一次自行判断是否值得通知的机会，不会强制发送 QQ 消息。</p>
               <div class="field-row">
                 <label class="field">
                   <span>免打扰开始</span>

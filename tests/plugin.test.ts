@@ -148,11 +148,13 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
     assert.ok(host.apis.has(`/plugins/pond-letter/api/${name}`), `缺少 API：${name}`);
   }
   assert.deepEqual([...host.tools.keys()].sort(), [
+    "pond_block",
     "pond_decide",
+    "pond_send_autonomous_reply",
+    "pond_send_letter",
     "pond_status",
   ]);
   assert.deepEqual([...host.transientTools.keys()].sort(), [
-    "pond_block",
     "pond_draft_letter",
     "pond_draft_reply",
     "pond_list_friends",
@@ -160,15 +162,15 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
     "pond_pending",
     "pond_read_letter",
     "pond_read_memory",
-    "pond_send_letter",
   ]);
   assert.equal(typeof host.getProvider(), "function");
   assert.equal(host.tools.get("pond_decide").danger, "ask");
   assert.deepEqual(host.tools.get("pond_decide").schema.required, ["decision"]);
   assert.equal(host.tools.get("pond_decide").schema.properties.draftIds.type, "array");
   assert.match(host.tools.get("pond_decide").description, /draftIds/);
-  assert.equal(host.transientTools.get("pond_send_letter").danger, "ask");
-  assert.equal(host.transientTools.get("pond_block").danger, "ask");
+  assert.equal(host.tools.get("pond_send_letter").danger, "ask");
+  assert.equal(host.tools.get("pond_block").danger, "ask");
+  assert.equal(host.tools.get("pond_send_autonomous_reply").danger, "ask");
 
   const call = async (name: string, method: string, url: string, body?: unknown) => {
     const res = new MockResponse();
@@ -187,6 +189,7 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   assert.equal(initial.status, 200);
   assert.equal(initial.json.ok, true);
   assert.equal(initial.json.state.configured, false);
+  assert.equal(initial.json.state.settings.autonomousReplyDelaySeconds, 30);
   assert.match(initial.json.state.identity.code, /^wl-[a-z0-9]{10}$/);
 
   const missingCode = await call("conversation", "GET", "/plugins/pond-letter/api/conversation");
@@ -197,10 +200,19 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
     email: "fish@qq.com",
     displayName: "小鱼",
     authCode: "secret-auth-code",
+    autonomousReplyDelaySeconds: 120,
   });
   assert.equal(saved.json.ok, true);
   assert.equal(saved.json.state.configured, true);
+  assert.equal(saved.json.state.settings.autonomousReplyDelaySeconds, 120);
   assert.ok(!JSON.stringify(saved.json).includes("secret-auth-code"), "状态接口不得回传授权码");
+  const invalidDelay = await call("settings", "POST", "/plugins/pond-letter/api/settings", {
+    autonomousReplyDelaySeconds: 301,
+  });
+  assert.equal(invalidDelay.status, 400);
+  assert.equal(invalidDelay.json.ok, false);
+  assert.match(invalidDelay.json.error, /0 到 300 秒/);
+  assert.equal((files.peek("settings.json") as any).autonomousReplyDelaySeconds, 120);
 
   const preview = await call("friend-card-preview", "POST", "/plugins/pond-letter/api/friend-card-preview", {
     card: saved.json.state.identity.friendCard,
@@ -244,7 +256,7 @@ test("临时工具异常返回合法回执而不是抛出", async () => {
   const host = await hostContext(files);
   await apply(host.ctx);
   const read = host.transientTools.get("pond_read_letter");
-  const block = host.transientTools.get("pond_block");
+  const block = host.tools.get("pond_block");
 
   const missingId = await read.run({}, { permission: "full" });
   assert.equal(missingId.content.ok, false);
@@ -254,6 +266,6 @@ test("临时工具异常返回合法回执而不是抛出", async () => {
   assert.deepEqual(missingId.receipt, { action: "pond_read_letter", status: "failed" });
 
   const badEmail = await block.run({ email: 42 }, { permission: "full" });
-  assert.equal(badEmail.content.ok, false);
-  assert.equal(badEmail.receipt.status, "failed");
+  assert.equal(badEmail.ok, false);
+  assert.equal(badEmail.status, "failed");
 });

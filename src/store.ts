@@ -6,12 +6,19 @@
 import type { Context } from "whalelife";
 import { validateSanctionList } from "./moderation.ts";
 import { defaultSettings, defaultWakeSettings, emptyMemory, emptyState } from "./types.ts";
+import { isEmail } from "./util.ts";
 import type {
   BlockedContact,
   Identity,
   MemoryPrivateFact,
   MemoryShareFact,
   MemoryState,
+  OwnerNotifyFollowup,
+  OwnerNotifyFollowupStatus,
+  OwnerNotifyMode,
+  OwnerNotifyProgress,
+  ReplyFollowup,
+  ReplyFollowupStatus,
   SanctionCenterState,
   Settings,
   SignedSanctionList,
@@ -23,6 +30,8 @@ const SETTINGS_FILE = "settings.json";
 const STATE_FILE = "state.json";
 const IDENTITY_FILE = "identity.json";
 const PRIVACY_FILE = "privacy.json";
+const MAX_REPLY_FOLLOWUP_SPAN_MS = 24 * 60 * 60 * 1000;
+const MAX_PENDING_WAKE_LETTERS = 500;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -36,6 +45,12 @@ function normalizeWake(raw: unknown): WakeSettings {
     const parsed = typeof value === "number" && Number.isFinite(value) ? value : fallback;
     return Math.min(max, Math.max(min, Math.round(parsed)));
   };
+  const notifyMode: OwnerNotifyMode = raw.ownerNotifyMode === "important"
+    || raw.ownerNotifyMode === "after-rounds"
+    || raw.ownerNotifyMode === "every"
+    || raw.ownerNotifyMode === "silent"
+    ? raw.ownerNotifyMode
+    : base.ownerNotifyMode;
   return {
     enabled: raw.enabled === true,
     quietStart: str(raw.quietStart, base.quietStart),
@@ -44,6 +59,13 @@ function normalizeWake(raw: unknown): WakeSettings {
     dailyLimit: num(raw.dailyLimit, base.dailyLimit, 0, 100),
     sessionId: str(raw.sessionId, ""),
     personaId: str(raw.personaId, ""),
+    ownerNotifyMode: notifyMode,
+    ownerNotifyAfterRounds: num(
+      raw.ownerNotifyAfterRounds,
+      base.ownerNotifyAfterRounds,
+      1,
+      20,
+    ),
   };
 }
 
@@ -60,6 +82,10 @@ function normalizeSettings(raw: unknown): Settings {
       typeof raw.pollIntervalMinutes === "number" && Number.isFinite(raw.pollIntervalMinutes)
         ? Math.min(10, Math.max(1, Math.round(raw.pollIntervalMinutes)))
         : base.pollIntervalMinutes,
+    autonomousReplyDelaySeconds:
+      typeof raw.autonomousReplyDelaySeconds === "number" && Number.isFinite(raw.autonomousReplyDelaySeconds)
+        ? Math.min(300, Math.max(0, Math.round(raw.autonomousReplyDelaySeconds)))
+        : base.autonomousReplyDelaySeconds,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : undefined,
   };
 }
@@ -128,6 +154,197 @@ function normalizeSanctionCenter(raw: unknown): SanctionCenterState {
   };
 }
 
+function normalizeOwnerNotifyRounds(raw: unknown): OwnerNotifyProgress[] {
+  if (!Array.isArray(raw)) return [];
+  const progress = new Map<string, OwnerNotifyProgress>();
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.friendCode !== "string" || !item.friendCode.trim()) continue;
+    const rounds = typeof item.rounds === "number" && Number.isFinite(item.rounds)
+      ? Math.min(1000, Math.max(0, Math.round(item.rounds)))
+      : 0;
+    const friendCode = item.friendCode.trim().slice(0, 64);
+    progress.set(friendCode, {
+      friendCode,
+      rounds,
+      updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : "",
+    });
+  }
+  return [...progress.values()].slice(-500);
+}
+
+function normalizeOwnerNotifyFollowups(raw: unknown): OwnerNotifyFollowup[] {
+  if (!Array.isArray(raw)) return [];
+  const list: OwnerNotifyFollowup[] = [];
+  const ids = new Set<string>();
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const friendCode = typeof item.friendCode === "string" ? item.friendCode.trim().slice(0, 64) : "";
+    const threshold = typeof item.threshold === "number" && Number.isFinite(item.threshold)
+      ? Math.min(20, Math.max(1, Math.round(item.threshold)))
+      : 0;
+    const status: OwnerNotifyFollowupStatus | null = item.status === "pending"
+      || item.status === "queued"
+      || item.status === "consumed"
+      || item.status === "cancelled"
+      || item.status === "failed"
+      ? item.status
+      : null;
+    const createdAt = typeof item.createdAt === "string" ? item.createdAt : "";
+    if (!id || !friendCode || !threshold || !status || !createdAt || ids.has(id)) continue;
+    ids.add(id);
+    list.push({
+      id,
+      friendCode,
+      threshold,
+      createdAt,
+      status,
+      ...(typeof item.wakeLogAt === "string" && item.wakeLogAt.trim()
+        ? { wakeLogAt: item.wakeLogAt.trim().slice(0, 64) }
+        : {}),
+      ...(typeof item.reason === "string" && item.reason.trim()
+        ? { reason: item.reason.trim().slice(0, 300) }
+        : {}),
+    });
+  }
+  if (list.length <= 100) return list;
+  const active = list
+    .filter((item) => item.status === "pending" || item.status === "queued")
+    .slice(-100);
+  const keepActive = new Set(active);
+  const inactive = list.filter((item) => item.status !== "pending" && item.status !== "queued");
+  const keepInactive = new Set(inactive.slice(-Math.max(0, 100 - keepActive.size)));
+  return list.filter((item) => keepActive.has(item) || keepInactive.has(item));
+}
+
+function normalizeReplyFollowups(raw: unknown, rawState: Record<string, unknown>): ReplyFollowup[] {
+  if (!Array.isArray(raw)) return [];
+  const rawDrafts = Array.isArray(rawState.drafts) ? rawState.drafts.filter(isRecord) : [];
+  const rawLetters = Array.isArray(rawState.letters) ? rawState.letters.filter(isRecord) : [];
+  const inferSenderEmail = (draftId: string, replyTo: string): string => {
+    const draft = rawDrafts.find((item) => item.id === draftId);
+    const sourceId = replyTo || (typeof draft?.replyTo === "string" ? draft.replyTo.trim() : "");
+    const toId = typeof draft?.toId === "string" ? draft.toId : "";
+    if (!sourceId || !toId) return "";
+    const source = rawLetters.find((item) =>
+      item.id === sourceId &&
+      item.direction === "in" &&
+      item.fromCode === toId
+    );
+    const email = typeof source?.toEmail === "string" ? source.toEmail.trim().toLowerCase() : "";
+    return email && isEmail(email) ? email : "";
+  };
+  const list: ReplyFollowup[] = [];
+  const ids = new Set<string>();
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const draftId = typeof item.draftId === "string" ? item.draftId.trim() : "";
+    const sessionId = typeof item.sessionId === "string" ? item.sessionId.trim() : "";
+    const permission = item.permission === "full" ? "full" : item.permission === "ask" ? "ask" : null;
+    const replyTo = typeof item.replyTo === "string" && item.replyTo.trim()
+      ? item.replyTo.trim().slice(0, 128)
+      : "";
+    const explicitEmail = typeof item.senderEmail === "string" ? item.senderEmail.trim().toLowerCase() : "";
+    let senderEmail = "";
+    if (explicitEmail) {
+      if (isEmail(explicitEmail)) senderEmail = explicitEmail;
+    } else {
+      senderEmail = inferSenderEmail(draftId, replyTo);
+    }
+    const senderEmailValid = !!senderEmail && isEmail(senderEmail);
+    const status = item.status === "queued"
+      || item.status === "consumed"
+      || item.status === "cancelled"
+      || item.status === "expired"
+      || item.status === "failed"
+      ? item.status
+      : null;
+    const createdAt = typeof item.createdAt === "string" ? item.createdAt : "";
+    const expiresAt = typeof item.expiresAt === "string" ? item.expiresAt : "";
+    const createdMs = Date.parse(createdAt);
+    const expiresMs = Date.parse(expiresAt);
+    const notBeforeMs = typeof item.notBefore === "string" && item.notBefore.trim()
+      ? Date.parse(item.notBefore)
+      : createdMs;
+    const timeValid =
+      Number.isFinite(createdMs) &&
+      Number.isFinite(expiresMs) &&
+      Number.isFinite(notBeforeMs) &&
+      expiresMs > createdMs &&
+      notBeforeMs < expiresMs &&
+      expiresMs - createdMs <= MAX_REPLY_FOLLOWUP_SPAN_MS;
+    if (
+      !id ||
+      !draftId ||
+      !sessionId ||
+      !permission ||
+      !status ||
+      ids.has(id)
+    ) {
+      continue;
+    }
+    ids.add(id);
+    const safeCreatedMs = Number.isFinite(createdMs) ? createdMs : 0;
+    const safeExpiresMs = Number.isFinite(expiresMs) ? expiresMs : safeCreatedMs;
+    const safeNotBeforeMs = Number.isFinite(notBeforeMs) ? notBeforeMs : safeCreatedMs;
+    let normalizedStatus: ReplyFollowupStatus = status;
+    let reason = typeof item.reason === "string" && item.reason.trim()
+      ? item.reason.trim().slice(0, 300)
+      : undefined;
+    if (normalizedStatus === "queued") {
+      if (!timeValid) {
+        normalizedStatus = "expired";
+        reason ||= "后续轮记录时间无效，已停用，草稿保留给主人确认";
+      } else if (!senderEmailValid) {
+        normalizedStatus = "failed";
+        reason ||= "来源邮箱无效，后续轮已停用，草稿保留给主人确认";
+      } else if (expiresMs <= Date.now()) {
+        normalizedStatus = "expired";
+        reason ||= "后续轮确认已过期，草稿保留给主人确认";
+      }
+    }
+    list.push({
+      id,
+      draftId,
+      sessionId,
+      ...(typeof item.personaId === "string" && item.personaId ? { personaId: item.personaId.slice(0, 200) } : {}),
+      permission,
+      senderEmail,
+      ...(typeof item.sessionEventCursor === "string" && item.sessionEventCursor.trim()
+        ? { sessionEventCursor: item.sessionEventCursor.trim().slice(0, 200) }
+        : {}),
+      ...(replyTo ? { replyTo } : {}),
+      createdAt: new Date(safeCreatedMs).toISOString(),
+      notBefore: new Date(safeNotBeforeMs).toISOString(),
+      expiresAt: new Date(safeExpiresMs).toISOString(),
+      status: normalizedStatus,
+      ...(reason ? { reason } : {}),
+    });
+  }
+  return list.slice(-100);
+}
+
+function normalizePendingWakeLetterIds(raw: unknown, rawState: Record<string, unknown>): string[] {
+  if (!Array.isArray(raw)) return [];
+  const rawLetters = Array.isArray(rawState.letters) ? rawState.letters.filter(isRecord) : [];
+  const existingIds = new Set(
+    rawLetters
+      .map((item) => (typeof item.id === "string" ? item.id.trim() : ""))
+      .filter(Boolean),
+  );
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id) || (existingIds.size > 0 && !existingIds.has(id))) continue;
+    seen.add(id);
+    result.push(id);
+  }
+  return result.slice(-MAX_PENDING_WAKE_LETTERS);
+}
+
 function normalizeState(raw: unknown): State {
   const base = emptyState();
   if (!isRecord(raw)) return base;
@@ -158,6 +375,10 @@ function normalizeState(raw: unknown): State {
     outgoingRequests: array(raw.outgoingRequests),
     audit: array(raw.audit),
     wakeLog: array<string>(raw.wakeLog).filter((item) => typeof item === "string"),
+    pendingWakeLetterIds: normalizePendingWakeLetterIds(raw.pendingWakeLetterIds, raw),
+    ownerNotifyRounds: normalizeOwnerNotifyRounds(raw.ownerNotifyRounds),
+    ownerNotifyFollowups: normalizeOwnerNotifyFollowups(raw.ownerNotifyFollowups),
+    replyFollowups: normalizeReplyFollowups(raw.replyFollowups, raw),
     mailCursor,
     lastPollAt: typeof raw.lastPollAt === "string" ? raw.lastPollAt : undefined,
     lastPollError: typeof raw.lastPollError === "string" ? raw.lastPollError : undefined,

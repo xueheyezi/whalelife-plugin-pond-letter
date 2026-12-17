@@ -8,11 +8,9 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "types": ["node"],
-    "baseUrl": ".",
     "paths": {
-      "whalelife": ["../whalelife/core/context.ts"],
-      "undici": ["./node_modules/undici/types/index.d.ts"]
+      "whalelife": ["./types/whalelife.d.ts"]
     }
   },
-  "include": ["index.ts", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "scripts/**/*.mjs"]
+  "include": ["index.ts", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "scripts/**/*.mjs", "types/**/*.d.ts"]
 }
