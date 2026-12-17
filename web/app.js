@@ -137,28 +137,36 @@ function isPrivacyError(error) {
 
 function sanctionForCode(code) {
   if (!code) return null;
-  return (state?.sanctions?.entries || []).find((entry) => entry.code === code) || null;
+  return activeSanction(
+    (state?.sanctions?.entries || []).find((entry) => entry.code === code)
+  );
+}
+
+function activeSanction(entry) {
+  return entry && entry.effectiveStatus === "active" ? entry : null;
 }
 
 function sanctionForContact(contact) {
   if (!contact?.code) return null;
   const entries = state?.sanctions?.entries || [];
   if (contact.publicKeyFingerprint) {
-    return entries.find(
-      (entry) =>
-        entry.code === contact.code &&
-        entry.publicKeyFingerprint === contact.publicKeyFingerprint
-    ) || null;
+    return activeSanction(
+      entries.find(
+        (entry) =>
+          entry.code === contact.code &&
+          entry.publicKeyFingerprint === contact.publicKeyFingerprint
+      )
+    );
   }
   return (contact.sources || []).includes("sanction")
-    ? entries.find((entry) => entry.code === contact.code) || null
+    ? activeSanction(entries.find((entry) => entry.code === contact.code))
     : null;
 }
 
 function sanctionForPeer(code) {
   if (!code) return null;
   const friend = friendByCode(code);
-  if (friend) return friend.sanction || null;
+  if (friend) return activeSanction(friend.sanction);
   const contact = (state?.blockedContacts || []).find((item) => item.code === code);
   if (contact) return sanctionForContact(contact);
   return sanctionForCode(code);
@@ -189,7 +197,8 @@ function sanctionDisplay(entry) {
   };
 }
 
-function sanctionInlineBadge(entry) {
+function sanctionInlineBadge(entry, includeEnded = false) {
+  if (!entry || (!includeEnded && entry.effectiveStatus !== "active")) return null;
   const display = sanctionDisplay(entry);
   if (!display) return null;
   return el("span", {
@@ -1146,7 +1155,7 @@ function renderFriends() {
       );
       const displayTitle = friend.remark || friend.name || "未命名";
       const fishNamePart = friend.remark && friend.name ? `鱼名：${friend.name} · ` : "";
-      const sanction = friend.sanction || null;
+      const sanction = activeSanction(friend.sanction);
       const sanctionBadge = sanctionInlineBadge(sanction);
       const autonomyLabel = sanction?.effectiveStatus === "active" && sanction.level === "restricted"
         ? "自主寄信已关闭"
@@ -1275,7 +1284,7 @@ function renderRequestList(container, requests, incoming) {
     return;
   }
   for (const request of requests) {
-    const sanction = request.sanction || null;
+    const sanction = activeSanction(request.sanction);
     const sanctionBadge = sanctionInlineBadge(sanction);
     const actions = el("div", { class: "item-actions" });
     if (incoming) {
@@ -1348,7 +1357,7 @@ function renderFriendPreview() {
   box.appendChild(el("p", { class: "item-title", text: `${friend.name}（${friend.code}）` }));
   box.appendChild(el("p", { class: "item-sub", text: `邮箱：${friend.emailMasked}` }));
   box.appendChild(el("p", { class: "item-sub", text: `状态：${statusText}` }));
-  const sanction = friend.sanction || null;
+  const sanction = activeSanction(friend.sanction);
   if (sanction) {
     box.appendChild(
       el(
@@ -2306,7 +2315,7 @@ function renderSanctionImportPreview() {
         el(
           "div",
           { class: "sanction-preview-row" },
-          el("span", { class: "item-title" }, entry.code, " ", sanctionInlineBadge(entry)),
+          el("span", { class: "item-title" }, entry.code, " ", sanctionInlineBadge(entry, true)),
           el("span", {
             class: "item-sub",
             text: [entry.summary, `案件 ${entry.caseId}`].filter(Boolean).join(" · "),
@@ -2349,7 +2358,7 @@ function renderSanctionEntries(entries) {
           el(
             "div",
             {},
-            el("div", { class: "item-title" }, title, friend ? ` · ${entry.code}` : "", " ", sanctionInlineBadge(entry)),
+            el("div", { class: "item-title" }, title, friend ? ` · ${entry.code}` : "", " ", sanctionInlineBadge(entry, true)),
             el("div", {
               class: "item-sub",
               text: [

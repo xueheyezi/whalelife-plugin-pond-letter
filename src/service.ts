@@ -851,7 +851,7 @@ export class PondService {
       emailMasked: maskEmail(friend.email),
       effectiveAutoSend: this.effectiveAutoSend(friend, state),
       ...(() => {
-        const entry = this.latestSanctionFor(state, friend.code, friend.publicKey);
+        const entry = this.sanctionEntryFor(state, friend.code, friend.publicKey, now);
         return entry ? { sanction: this.sanctionViewFor(state, entry, now) } : {};
       })(),
     }));

@@ -314,8 +314,29 @@ test("签名安全名单支持警告、限制、封禁、撤销，并拒绝降�
   assert.equal(ended.friends.find((friend) => friend.code === codeRestricted)?.effectiveAutoSend, true);
   assert.equal(
     ended.friends.find((friend) => friend.code === codeRestricted)?.sanction?.effectiveStatus,
-    "revoked",
-    "鱼友卡片应能看到已经结束的处置状态",
+    undefined,
+    "撤销后鱼友卡片应恢复正常，不再显示已结束处置",
+  );
+  const version4 = signedList(
+    4,
+    [
+      sanctionEntry(
+        codeWarning,
+        publicKeyOf(codeWarning),
+        "temporary_ban",
+        "EXPIRED",
+        new Date(Date.now() - 1_000).toISOString(),
+      ),
+    ],
+    moderator.privateKey,
+  );
+  await sender.service.importSanctionList(version4);
+  const expired = await sender.service.publicState();
+  assert.equal(expired.sanctions.entries[0]?.effectiveStatus, "expired");
+  assert.equal(
+    expired.friends.find((friend) => friend.code === codeWarning)?.sanction,
+    undefined,
+    "封禁到期后鱼友卡片应恢复正常，不再显示已结束处置",
   );
   await sender.service.unblock(codeBanned);
   assert.equal((await sender.service.publicState()).blockedContacts.some((item) => item.code === codeBanned), false);
