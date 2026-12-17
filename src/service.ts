@@ -60,6 +60,7 @@ import {
 import { PondStore } from "./store.ts";
 import type {
   AuditEntry,
+  AutoReplyPacing,
   BlockedContact,
   Conversation,
   ConversationLetter,
@@ -89,6 +90,8 @@ import {
   isQqMailbox,
   isQuietTime,
   isoNow,
+  localClockLabel,
+  localDayKey,
   maskEmail,
   randomId,
 } from "./util.ts";
@@ -122,6 +125,8 @@ const OWNER_NOTIFY_RETRY_DEFAULT_MS = 60_000;
 const OWNER_NOTIFY_DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_REPLY_FOLLOWUPS = 100;
 const MAX_QUEUED_FOLLOWUPS = 5;
+const MAX_AUTO_REPLY_PACING = 500;
+const MAX_AUTO_REPLY_ROUNDS = 1000;
 const REPLY_FOLLOWUP_TTL_MS = 10 * 60 * 1000;
 const FOLLOWUP_TIMER_CUSHION_MS = 25;
 const MAX_REPLY_FOLLOWUP_SPAN_MS = 24 * 60 * 60 * 1000;
@@ -160,6 +165,9 @@ export interface SettingsInput {
   globalAutoSend?: boolean;
   pollIntervalMinutes?: number;
   autonomousReplyDelaySeconds?: number;
+  autoReplyDailyLimit?: number;
+  autoReplyCooldownMinutes?: number;
+  autoReplyConsecutiveLimit?: number;
 }
 
 export interface Recipient {
@@ -518,6 +526,151 @@ export class PondService {
       friendCode,
       "鱼友已不存在或不可用，通知判断轮已取消",
     );
+  }
+
+  private waitDurationLabel(ms: number): string {
+    const minutes = Math.max(1, Math.ceil(ms / 60_000));
+    if (minutes < 60) return `${minutes} 分钟`;
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+  }
+
+  private waitUntilLabel(untilMs: number, nowMs: number): string {
+    const until = new Date(untilMs);
+    const now = new Date(nowMs);
+    const clock = localClockLabel(until);
+    return localDayKey(until) === localDayKey(now) ? clock : `次日 ${clock}`;
+  }
+
+  private trimAutoReplyPacing(state: State): void {
+    if (state.autoReplyPacing.length <= MAX_AUTO_REPLY_PACING) return;
+    state.autoReplyPacing.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    state.autoReplyPacing.splice(0, state.autoReplyPacing.length - MAX_AUTO_REPLY_PACING);
+  }
+
+  private autoReplyPacingEntry(
+    state: State,
+    friendCode: string,
+    now: number = Date.now(),
+    create = false,
+  ): AutoReplyPacing | undefined {
+    let entry = state.autoReplyPacing.find((item) => item.friendCode === friendCode);
+    const dayKey = localDayKey(new Date(now));
+    const stamp = new Date(now).toISOString();
+    if (!entry) {
+      if (!create) return undefined;
+      entry = {
+        friendCode,
+        dayKey,
+        dailyRounds: 0,
+        consecutiveRounds: 0,
+        updatedAt: stamp,
+      };
+      state.autoReplyPacing.push(entry);
+      this.trimAutoReplyPacing(state);
+      return entry;
+    }
+    let changed = false;
+    if (entry.dayKey !== dayKey) {
+      entry.dayKey = dayKey;
+      entry.dailyRounds = 0;
+      delete entry.cooldownDay;
+      changed = true;
+    }
+    if (entry.cooldownUntil) {
+      const untilMs = Date.parse(entry.cooldownUntil);
+      if (!Number.isFinite(untilMs) || untilMs <= now) {
+        delete entry.cooldownUntil;
+        changed = true;
+      }
+    }
+    if (changed) entry.updatedAt = stamp;
+    return entry;
+  }
+
+  private autoReplyPacingBlock(
+    state: State,
+    friendCode: string,
+    now: number = Date.now(),
+  ): { kind: "consecutive" | "cooldown"; reason: string; untilMs?: number } | undefined {
+    const settings = this.store.getSettings();
+    const entry = this.autoReplyPacingEntry(state, friendCode, now, false);
+    if (!entry) return undefined;
+    if (settings.autoReplyConsecutiveLimit > 0 && entry.consecutiveRounds >= settings.autoReplyConsecutiveLimit) {
+      return {
+        kind: "consecutive",
+        reason: `与该鱼友连续自主往来已达 ${settings.autoReplyConsecutiveLimit} 轮，下一封回信需要主人确认；主人确认寄出或亲自寄信后会重新计数`,
+      };
+    }
+    if (settings.autoReplyDailyLimit <= 0) {
+      if (entry.cooldownUntil || entry.cooldownDay) {
+        delete entry.cooldownUntil;
+        delete entry.cooldownDay;
+        entry.updatedAt = new Date(now).toISOString();
+      }
+      return undefined;
+    }
+    if (
+      entry.cooldownDay !== entry.dayKey &&
+      entry.dailyRounds >= settings.autoReplyDailyLimit
+    ) {
+      entry.cooldownDay = entry.dayKey;
+      entry.cooldownUntil = new Date(now + settings.autoReplyCooldownMinutes * 60_000).toISOString();
+      entry.updatedAt = new Date(now).toISOString();
+      this.audit(
+        state,
+        "system",
+        "触发自主回信等待",
+        friendCode,
+        `今日已自动往来 ${entry.dailyRounds} 轮`,
+      );
+    }
+    const untilMs = entry.cooldownUntil ? Date.parse(entry.cooldownUntil) : NaN;
+    if (Number.isFinite(untilMs) && untilMs > now) {
+      return {
+        kind: "cooldown",
+        untilMs,
+        reason: `与该鱼友今日自动往来已满 ${settings.autoReplyDailyLimit} 轮，需要等待约 ${this.waitDurationLabel(untilMs - now)}（至 ${this.waitUntilLabel(untilMs, now)}）后才能继续自动回信`,
+      };
+    }
+    return undefined;
+  }
+
+  private recordAutonomousSend(state: State, friendCode: string): void {
+    const now = Date.now();
+    const settings = this.store.getSettings();
+    const entry = this.autoReplyPacingEntry(state, friendCode, now, true)!;
+    entry.dailyRounds = Math.min(MAX_AUTO_REPLY_ROUNDS, entry.dailyRounds + 1);
+    entry.consecutiveRounds = Math.min(MAX_AUTO_REPLY_ROUNDS, entry.consecutiveRounds + 1);
+    entry.updatedAt = new Date(now).toISOString();
+    if (
+      settings.autoReplyDailyLimit > 0 &&
+      entry.dailyRounds >= settings.autoReplyDailyLimit &&
+      entry.cooldownDay !== entry.dayKey
+    ) {
+      entry.cooldownDay = entry.dayKey;
+      entry.cooldownUntil = new Date(now + settings.autoReplyCooldownMinutes * 60_000).toISOString();
+      this.audit(
+        state,
+        "system",
+        "触发自主回信等待",
+        friendCode,
+        `今日已自动往来 ${entry.dailyRounds} 轮`,
+      );
+    }
+    this.trimAutoReplyPacing(state);
+  }
+
+  private resetConsecutiveAutoReplies(state: State, friendCode: string): void {
+    const entry = state.autoReplyPacing.find((item) => item.friendCode === friendCode);
+    if (!entry || entry.consecutiveRounds === 0) return;
+    entry.consecutiveRounds = 0;
+    entry.updatedAt = isoNow();
+  }
+
+  private clearAutoReplyPacing(state: State, friendCode: string): void {
+    state.autoReplyPacing = state.autoReplyPacing.filter((item) => item.friendCode !== friendCode);
   }
 
   private removeWakeLogEntry(state: State, wakeLogAt: string | undefined): void {
@@ -1058,7 +1211,7 @@ export class PondService {
     }
   }
 
-  private autonomousReplyIneligibleReason(
+  private autonomousReplyBaseIneligibleReason(
     state: State,
     draft: Draft,
     allowSending = false,
@@ -1304,6 +1457,7 @@ export class PondService {
       }
       for (const removedCode of removedCodes) {
         this.clearOwnerNotifyProgress(state, removedCode);
+        this.clearAutoReplyPacing(state, removedCode);
         this.cancelReplyFollowupsForFriend(
           state,
           removedCode,
@@ -1591,6 +1745,9 @@ export class PondService {
         globalAutoSend: state.globalAutoSend,
         pollIntervalMinutes: settings.pollIntervalMinutes,
         autonomousReplyDelaySeconds: settings.autonomousReplyDelaySeconds,
+        autoReplyDailyLimit: settings.autoReplyDailyLimit,
+        autoReplyCooldownMinutes: settings.autoReplyCooldownMinutes,
+        autoReplyConsecutiveLimit: settings.autoReplyConsecutiveLimit,
       },
       identity: { code: identity.code, friendCard: this.friendCard() },
       friends,
@@ -1768,6 +1925,27 @@ export class PondService {
       }
       next.autonomousReplyDelaySeconds = Math.round(seconds);
     }
+    if (input.autoReplyDailyLimit !== undefined) {
+      const limit = Number(input.autoReplyDailyLimit);
+      if (!Number.isFinite(limit) || limit < 0 || limit > 50) {
+        throw new Error("自主回信每日轮数上限需为 0 到 50 轮");
+      }
+      next.autoReplyDailyLimit = Math.round(limit);
+    }
+    if (input.autoReplyCooldownMinutes !== undefined) {
+      const minutes = Number(input.autoReplyCooldownMinutes);
+      if (!Number.isFinite(minutes) || minutes < 1 || minutes > 720) {
+        throw new Error("自主回信等待时间需为 1 到 720 分钟");
+      }
+      next.autoReplyCooldownMinutes = Math.round(minutes);
+    }
+    if (input.autoReplyConsecutiveLimit !== undefined) {
+      const limit = Number(input.autoReplyConsecutiveLimit);
+      if (!Number.isFinite(limit) || limit < 0 || limit > 20) {
+        throw new Error("连续自主往来轮数需为 0 到 20 轮");
+      }
+      next.autoReplyConsecutiveLimit = Math.round(limit);
+    }
     if (input.wake) {
       const wake = input.wake;
       if (wake.enabled !== undefined) next.wake.enabled = wake.enabled === true;
@@ -1833,6 +2011,14 @@ export class PondService {
       if (notifyPolicyChanged) {
         state.ownerNotifyRounds = [];
         this.cancelOwnerNotifyFollowups(state, "主人通知策略已变更，原通知判断轮已取消");
+      }
+      if (next.autoReplyDailyLimit <= 0) {
+        for (const entry of state.autoReplyPacing) {
+          if (!entry.cooldownUntil && !entry.cooldownDay) continue;
+          delete entry.cooldownUntil;
+          delete entry.cooldownDay;
+          entry.updatedAt = isoNow();
+        }
       }
       this.pruneReplyFollowups(state);
       this.audit(state, "owner", "更新设置", undefined, next.email || undefined);
@@ -2430,6 +2616,7 @@ export class PondService {
       state.friends = state.friends.filter((item) => item.code !== code);
       for (const pond of state.ponds) pond.memberCodes = pond.memberCodes.filter((item) => item !== code);
       this.clearOwnerNotifyProgress(state, code);
+      this.clearAutoReplyPacing(state, code);
       this.cancelReplyFollowupsForFriend(state, code, "鱼友已被主人移除");
       this.audit(state, "owner", "移除鱼友", code, friend.name);
     });
@@ -2815,6 +3002,7 @@ export class PondService {
     },
     actor: "owner" | "fish",
     skipped: string[] = [],
+    pacing: "autonomous" | "manual" = "manual",
   ): Promise<SendResult> {
     const subject = "";
     const body = validateBody(options.body, MAX_BODY);
@@ -2862,6 +3050,8 @@ export class PondService {
           status: "sent",
         });
         this.bumpOwnerNotifyProgress(state, recipient.code);
+        if (pacing === "autonomous") this.recordAutonomousSend(state, recipient.code);
+        else this.resetConsecutiveAutoReplies(state, recipient.code);
         result.sent++;
         result.letterIds.push(recordId);
       } catch (error) {
@@ -3120,7 +3310,7 @@ export class PondService {
         result = { scheduled: false, reason: "自主回信无法安排：同一鱼友已有更新的来信，请根据最新来信重新起草" };
         return;
       }
-      const ineligible = this.autonomousReplyIneligibleReason(state, draft);
+      const ineligible = this.autonomousReplyBaseIneligibleReason(state, draft);
       if (ineligible) {
         result = { scheduled: false, reason: ineligible };
         return;
@@ -3138,6 +3328,13 @@ export class PondService {
       }
       const now = Date.now();
       const settings = this.store.getSettings();
+      const pacing = this.autoReplyPacingBlock(state, draft.toId, now);
+      if (pacing?.kind === "consecutive") {
+        draft.decisionNote = pacing.reason.slice(0, 200);
+        result = { scheduled: false, reason: pacing.reason };
+        return;
+      }
+      const cooldownUntilMs = pacing?.kind === "cooldown" ? pacing.untilMs ?? 0 : 0;
       const senderEmail = lower(settings.email);
       const source = state.letters.find((letter) =>
         letter.id === draft.replyTo &&
@@ -3152,9 +3349,14 @@ export class PondService {
       const triggerAt = source ? letterTimestamp(source) : 0;
       const waitBaseAt = Math.max(triggerAt || now, latestOutgoingAt || 0);
       const delayMs = settings.autonomousReplyDelaySeconds * 1000;
-      const notBeforeMs = waitBaseAt + delayMs;
+      const baseNotBeforeMs = waitBaseAt + delayMs;
+      const notBeforeMs = Math.max(baseNotBeforeMs, cooldownUntilMs);
       if (notBeforeMs > now + MAX_REPLY_FOLLOWUP_SPAN_MS - REPLY_FOLLOWUP_TTL_MS) {
-        result = { scheduled: false, reason: "自主回信等待时间超出后续轮最长有效期，请稍后再试" };
+        const reason = cooldownUntilMs > baseNotBeforeMs
+          ? "自动往来等待时间超出后续轮最长有效期，请等待结束后再处理草稿"
+          : "自主回信等待时间超出后续轮最长有效期，请稍后再试";
+        draft.decisionNote = reason.slice(0, 200);
+        result = { scheduled: false, reason };
         return;
       }
       const expiresMs = Math.max(now + REPLY_FOLLOWUP_TTL_MS, notBeforeMs + REPLY_FOLLOWUP_TTL_MS);
@@ -3304,9 +3506,15 @@ export class PondService {
         this.rejectStaleReplyDraft(draft, reason);
         return;
       }
-      const ineligible = draft ? this.autonomousReplyIneligibleReason(state, draft) : "草稿不存在";
+      const ineligible = draft ? this.autonomousReplyBaseIneligibleReason(state, draft) : "草稿不存在";
       if (!draft || ineligible) {
         this.cancelReplyFollowup(state, followup, "failed", ineligible || "草稿不存在");
+        return;
+      }
+      const pacing = this.autoReplyPacingBlock(state, draft.toId, Date.now());
+      if (pacing) {
+        draft.decisionNote = pacing.reason.slice(0, 200);
+        this.cancelReplyFollowup(state, followup, "failed", pacing.reason);
         return;
       }
       runnable = true;
@@ -3373,6 +3581,10 @@ export class PondService {
     let senderEmail = "";
     let senderAuthCode = "";
     let startError: string | undefined;
+    let outcome:
+      | { status: "sent"; result: SendResult }
+      | { status: "pending"; draft: Draft; reason: string }
+      | undefined;
     await this.store.mutateState(async (state) => {
       this.pruneReplyFollowups(state);
       const followup = state.replyFollowups.find((item) => item.id === continuationId);
@@ -3426,10 +3638,17 @@ export class PondService {
         startError = reason;
         return;
       }
-      const ineligible = this.autonomousReplyIneligibleReason(state, target);
+      const ineligible = this.autonomousReplyBaseIneligibleReason(state, target);
       if (ineligible) {
         this.cancelReplyFollowup(state, followup, "failed", ineligible);
         startError = ineligible;
+        return;
+      }
+      const pacing = this.autoReplyPacingBlock(state, target.toId, Date.now());
+      if (pacing) {
+        target.decisionNote = pacing.reason.slice(0, 200);
+        this.cancelReplyFollowup(state, followup, "failed", pacing.reason);
+        outcome = { status: "pending", draft: structuredClone(target), reason: pacing.reason };
         return;
       }
       resolved = this.resolveDraftRecipients(state, target);
@@ -3446,11 +3665,9 @@ export class PondService {
       draft = structuredClone(target);
       this.audit(state, "fish", "开始自主回信后续发送", target.id, followup.id);
     });
+    if (outcome) return outcome;
     if (startError) throw new Error(startError);
 
-    let outcome!:
-      | { status: "sent"; result: SendResult }
-      | { status: "pending"; draft: Draft; reason: string };
     let result: SendResult = { sent: 0, failed: 0, errors: [], letterIds: [] };
     let failure: string | undefined;
     await this.store.mutateState(async (state) => {
@@ -3459,11 +3676,16 @@ export class PondService {
       if (!target || target.status !== "sending" || !followup || followup.status !== "consumed") {
         throw new Error("自主回信寄出状态已被其他操作改变");
       }
-      const downgrade = (reason: string) => {
+      const downgrade = (reason: string, policyHold = false) => {
         target.status = "pending";
         target.sendingAt = undefined;
         target.recipients = undefined;
-        target.error = reason;
+        if (policyHold) {
+          target.decisionNote = reason.slice(0, 200);
+          target.error = undefined;
+        } else {
+          target.error = reason;
+        }
         followup.status = "failed";
         followup.reason = reason.slice(0, 300);
         this.audit(state, "fish", "自主回信降级为草稿", target.id, reason);
@@ -3505,9 +3727,14 @@ export class PondService {
         downgrade("寄出期间收件人或黑名单发生变化，请重新确认");
         return;
       }
-      const ineligible = this.autonomousReplyIneligibleReason(state, target, true);
+      const ineligible = this.autonomousReplyBaseIneligibleReason(state, target, true);
       if (ineligible) {
         downgrade(ineligible);
+        return;
+      }
+      const pacing = this.autoReplyPacingBlock(state, target.toId, Date.now());
+      if (pacing) {
+        downgrade(pacing.reason, true);
         return;
       }
       result = await this.sendResolved(
@@ -3523,6 +3750,7 @@ export class PondService {
         },
         "fish",
         resolved.skipped,
+        "autonomous",
       );
       target.decidedAt = isoNow();
       target.error = result.errors.length ? result.errors.join("；").slice(0, 300) : undefined;
@@ -3540,6 +3768,7 @@ export class PondService {
     });
     if (result.sent === 0 && failure) throw new Error(failure);
     if (result.sent > 0) void this.triggerOwnerNotifyDrain();
+    if (!outcome) throw new Error("自主回信未能产生寄出结果");
     return outcome;
   }
 
@@ -3571,10 +3800,21 @@ export class PondService {
       if (!isQqMailbox(settings.email) || !settings.authCode) throw new Error("请先完成鱼邮箱设置");
       const resolved = this.resolveRecipients(state, input.toType, input.toId, input.replyTo);
       const privacy = this.privacyReview(String(input.body ?? ""));
-      const autoAllowed = resolved.recipients.every((recipient) => {
+      const allAutoPermitted = resolved.recipients.every((recipient) => {
         const friend = state.friends.find((item) => item.code === recipient.code);
         return !!friend && this.effectiveAutoSend(friend, state);
-      }) && privacy.findings.length === 0;
+      });
+      let pacingReason = "";
+      if (allAutoPermitted && privacy.findings.length === 0) {
+        const now = Date.now();
+        for (const recipient of resolved.recipients) {
+          const pacing = this.autoReplyPacingBlock(state, recipient.code, now);
+          if (!pacing) continue;
+          pacingReason = `${recipient.name}：${pacing.reason}`;
+          break;
+        }
+      }
+      const autoAllowed = allAutoPermitted && privacy.findings.length === 0 && !pacingReason;
       if (autoAllowed) {
         const draft = this.sendingDraftFromResolved(
           input,
@@ -3594,6 +3834,7 @@ export class PondService {
         return;
       }
       const draft = this.draftFromResolved(state, { ...input, createdBy: "fish" }, resolved);
+      if (pacingReason) draft.decisionNote = pacingReason.slice(0, 200);
       state.drafts.push(draft);
       this.trimDrafts(state);
       this.audit(state, "fish", "创建草稿", draft.id, draft.toName);
@@ -3604,7 +3845,11 @@ export class PondService {
           draft: structuredClone(draft),
           reason: privacy.findings.length
             ? `${this.privacyErrorMessage(privacy)}已自动降级为草稿。`
-            : "有鱼友尚未允许自主寄出，已保存为草稿等待主人确认",
+            : !allAutoPermitted
+              ? "有鱼友尚未允许自主寄出，已保存为草稿等待主人确认"
+              : pacingReason
+                ? `${pacingReason}。已保存为草稿等待主人确认`
+                : "已保存为草稿等待主人确认",
         },
       };
     });
@@ -3616,11 +3861,16 @@ export class PondService {
     await this.store.mutateState(async (state) => {
       const draft = state.drafts.find((item) => item.id === draftId);
       if (!draft || draft.status !== "sending") throw new Error("寄出状态已被其他操作改变");
-      const downgrade = (reason: string) => {
+      const downgrade = (reason: string, policyHold = false) => {
         draft.status = "pending";
         draft.sendingAt = undefined;
         draft.recipients = undefined;
-        draft.error = reason;
+        if (policyHold) {
+          draft.decisionNote = reason.slice(0, 200);
+          draft.error = undefined;
+        } else {
+          draft.error = reason;
+        }
         this.audit(state, "fish", "自主寄出降级为草稿", draftId, reason);
         outcome = { status: "pending", draft: structuredClone(draft), reason };
       };
@@ -3655,6 +3905,13 @@ export class PondService {
         downgrade("自主寄出设置已变更，已保存为草稿等待主人确认");
         return;
       }
+      const now = Date.now();
+      for (const recipient of resolved.recipients) {
+        const pacing = this.autoReplyPacingBlock(state, recipient.code, now);
+        if (!pacing) continue;
+        downgrade(`${recipient.name}：${pacing.reason}。已保存为草稿等待主人确认`, true);
+        return;
+      }
       const result = await this.sendResolved(
         state,
         resolved.recipients,
@@ -3668,6 +3925,7 @@ export class PondService {
         },
         "fish",
         resolved.skipped,
+        "autonomous",
       );
       state.drafts = state.drafts.filter((item) => item.id !== draftId);
       outcome = { status: "sent", result };

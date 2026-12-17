@@ -60,7 +60,7 @@ async function main() {
   await writeFile(join(dist, "BUILD.json"), JSON.stringify({ packages }, null, 2) + "\n", "utf8");
 
   const manifest = await readFile(join(dist, "plugin.yaml"), "utf8");
-  if (!/^id:\s*pond-letter\s*$/m.test(manifest) || !/^version:\s*0\.1\.6\s*$/m.test(manifest)) {
+  if (!/^id:\s*pond-letter\s*$/m.test(manifest) || !/^version:\s*0\.1\.7\s*$/m.test(manifest)) {
     throw new Error("dist/plugin.yaml 的 ID 或版本与构建脚本不一致");
   }
   console.log(`Built ${dist}`);

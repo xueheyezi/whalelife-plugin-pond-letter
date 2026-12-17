@@ -260,6 +260,16 @@ export interface ReplyFollowup {
   reason?: string;
 }
 
+export interface AutoReplyPacing {
+  friendCode: string;
+  dayKey: string;
+  dailyRounds: number;
+  cooldownUntil?: string;
+  cooldownDay?: string;
+  consecutiveRounds: number;
+  updatedAt: string;
+}
+
 export interface WakeSettings {
   enabled: boolean;
   quietStart: string;
@@ -280,6 +290,9 @@ export interface Settings {
   wake: WakeSettings;
   pollIntervalMinutes: number;
   autonomousReplyDelaySeconds: number;
+  autoReplyDailyLimit: number;
+  autoReplyCooldownMinutes: number;
+  autoReplyConsecutiveLimit: number;
   createdAt?: string;
 }
 
@@ -310,6 +323,7 @@ export interface State {
   ownerNotifyRounds: OwnerNotifyProgress[];
   ownerNotifyFollowups: OwnerNotifyFollowup[];
   replyFollowups: ReplyFollowup[];
+  autoReplyPacing: AutoReplyPacing[];
   mailCursor?: MailFetchCursor;
   lastPollAt?: string;
   lastPollError?: string;
@@ -382,6 +396,9 @@ export interface PublicState {
     globalAutoSend: boolean;
     pollIntervalMinutes: number;
     autonomousReplyDelaySeconds: number;
+    autoReplyDailyLimit: number;
+    autoReplyCooldownMinutes: number;
+    autoReplyConsecutiveLimit: number;
   };
   identity: {
     code: string;
@@ -453,6 +470,7 @@ export function emptyState(): State {
     ownerNotifyRounds: [],
     ownerNotifyFollowups: [],
     replyFollowups: [],
+    autoReplyPacing: [],
     ignoredUnknown: 0,
   };
 }
@@ -489,5 +507,8 @@ export function defaultSettings(): Settings {
     wake: defaultWakeSettings(),
     pollIntervalMinutes: 2,
     autonomousReplyDelaySeconds: 30,
+    autoReplyDailyLimit: 10,
+    autoReplyCooldownMinutes: 60,
+    autoReplyConsecutiveLimit: 6,
   };
 }

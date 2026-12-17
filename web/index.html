@@ -441,6 +441,27 @@
             <p class="hint">自主回信最早会在收到来信或上一封发往同一鱼友的信之后，至少等待上面设置的秒数，才进入后续轮；填 0 表示不等待。后续轮的确认有效期会自动覆盖这段等待时间。</p>
 
             <fieldset class="fieldset">
+              <legend>自主往来保护</legend>
+              <p class="hint">每成功向同一鱼友自动寄出 1 封信计 1 轮，群发会按每个收件鱼友各计一次；主人亲自寄信或确认草稿后，连续轮数重新计算，每日轮数不会清零。</p>
+              <div class="field-row">
+                <label class="field">
+                  <span>同一鱼友每日自主回信轮数（0=不限）</span>
+                  <input type="number" id="set-auto-daily-limit" min="0" max="50" step="1" value="10">
+                </label>
+                <label class="field">
+                  <span>达到每日轮数后等待（分钟）</span>
+                  <input type="number" id="set-auto-cooldown" min="1" max="720" step="1" value="60">
+                </label>
+              </div>
+              <p class="hint">同一鱼友在当天累计自动回信达到设定轮数后，会进入一次等待时段；等待结束前不会继续自动回信，结束后当日可继续。</p>
+              <label class="field">
+                <span>连续聊 N 轮后转待确认（0=不限）</span>
+                <input type="number" id="set-auto-consecutive-limit" min="0" max="20" step="1" value="6">
+              </label>
+              <p class="hint">连续自主往来达到 N 轮后，下一封回信不再自动寄出，而是转为等待主人确认；主人确认寄出或亲自寄信后连续轮数重新计算，每日轮数仍保留。</p>
+            </fieldset>
+
+            <fieldset class="fieldset">
               <legend>新信到达时唤醒鱼（可选）</legend>
               <p class="hint">开启后，收到新信时可能给鱼一次处理机会，并按下面的主人通知策略提示鱼是否适合联系主人。带频率限制和免打扰时段；本插件无法硬性拦截 QQ 等其他工具，策略是行为引导。</p>
               <label class="check-line">

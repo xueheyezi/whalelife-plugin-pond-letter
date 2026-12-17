@@ -432,6 +432,96 @@ test("自主回信工具回执遵循通知策略并保留必须联系主人的�
   assert.match(privateDraft.content.message, /私人信息保护提醒/);
 });
 
+test("自主往来保护会通过工具回执转为待确认并说明原因", async () => {
+  const consecutive = await prepareAutoReply("pacing-consecutive-tool");
+  await consecutive.recipient.service.updateSettings({
+    autoReplyDailyLimit: 0,
+    autoReplyConsecutiveLimit: 1,
+  });
+  const recipientCode = (await consecutive.recipient.service.publicState()).identity.code;
+  const firstDraft = await consecutive.recipient.transientTools.get("pond_draft_reply").run(
+    {
+      letterId: consecutive.incoming.id,
+      body: "第一封工具自动回信。",
+      scheduleAutoSend: true,
+    },
+    { id: "s1", permission: "full", transientContext: true },
+  );
+  assert.equal(firstDraft.content.autoFollowup, true);
+  await waitFor(
+    () => consecutive.recipient.sessions.calls.some((item: any) => item.method === "enqueueTransient"),
+    "应安排自主回信后续轮",
+  );
+  const firstFollowupCall = consecutive.recipient.sessions.calls.find(
+    (item: any) => item.method === "enqueueTransient",
+  );
+  assert.ok(firstFollowupCall);
+  const firstFollowup = (consecutive.recipient.files.peek("state.json") as any)
+    .replyFollowups.find((item: any) => item.draftId === firstDraft.content.draftId);
+  assert.ok(firstFollowup);
+  const firstSent = await consecutive.recipient.tools.get("pond_send_autonomous_reply").run(
+    { continuationId: firstFollowup.id },
+    {
+      id: "s1",
+      permission: "full",
+      origin: {
+        platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+        action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+      },
+    },
+  );
+  assert.equal(firstSent.status, "sent");
+  consecutive.recipient.sessions.finishFollowup(firstFollowupCall!.input.key);
+
+  await consecutive.sender.service.sendOwnerLetter({
+    toType: "friend",
+    toId: recipientCode,
+    body: "连续上限后的第二封来信。",
+  });
+  assert.equal((await consecutive.recipient.service.pollNow()).received, 1);
+  const secondIncoming = consecutive.recipient.store.getState().letters.find(
+    (letter) => letter.direction === "in" && letter.body === "连续上限后的第二封来信。",
+  );
+  assert.ok(secondIncoming);
+  const secondDraft = await consecutive.recipient.transientTools.get("pond_draft_reply").run(
+    {
+      letterId: secondIncoming!.id,
+      body: "第二封应等待主人确认。",
+      scheduleAutoSend: true,
+    },
+    { id: "s1", permission: "full", transientContext: true },
+  );
+  assert.equal(secondDraft.content.autoFollowup, false);
+  assert.match(secondDraft.content.autoFollowupReason, /连续自主往来已达 1 轮/);
+  assert.match(secondDraft.content.message, /未安排自主寄信后续轮/);
+  assert.match(secondDraft.content.message, /必须由主人处理/);
+  const pending = consecutive.recipient.store.getState().drafts.find(
+    (draft) => draft.id === secondDraft.content.draftId,
+  );
+  assert.equal(pending?.status, "pending");
+  assert.match(pending?.decisionNote ?? "", /连续自主往来/);
+
+  const daily = await prepareAutoReply("pacing-daily-tool");
+  await daily.recipient.service.updateSettings({
+    autoReplyDailyLimit: 1,
+    autoReplyCooldownMinutes: 30,
+    autoReplyConsecutiveLimit: 0,
+  });
+  const sendTool = daily.recipient.tools.get("pond_send_letter");
+  const first = await sendTool.run(
+    { toType: "friend", to: daily.senderCode, body: "每日轮数第一封。" },
+    { permission: "full" },
+  );
+  assert.equal(first.status, "sent");
+  const second = await sendTool.run(
+    { toType: "friend", to: daily.senderCode, body: "等待期间应转待确认。" },
+    { permission: "full" },
+  );
+  assert.equal(second.status, "pending");
+  assert.match(second.reason, /今日自动往来已满 1 轮/);
+  assert.match(second.message, /已保存为草稿，等待主人确认/);
+});
+
 test("自主回信后续轮固定来源只允许调用绑定发送工具", async () => {
   const { recipient, incoming, senderCode } = await prepareAutoReply("guard");
   const followupSession = {

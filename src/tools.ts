@@ -257,7 +257,7 @@ export function registerTools(ctx: Context, service: PondService): void {
   registerTransientTool({
     name: "pond_draft_reply",
     description:
-      "为某封鱼塘来信起草回信（只创建草稿，不会寄出）。对已允许自主寄出的单鱼友回信，若你愿意直接回信，可传 scheduleAutoSend=true；插件只会安排一次独立后续轮再核对和寄出，不会在本轮寄出。回执会按当前主人通知策略提示是否适合联系主人。其他情况下请等待主人决定；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。",
+      "为某封鱼塘来信起草回信（只创建草稿，不会寄出）。对已允许自主寄出的单鱼友回信，若你愿意直接回信，可传 scheduleAutoSend=true；插件只会安排一次独立后续轮再核对和寄出，不会在本轮寄出。若处于单鱼友每日轮数后的等待时段，后续轮会推迟到等待结束；若达到连续自主往来上限，插件不会安排后续轮，草稿会保留等待主人确认。回执会按当前主人通知策略提示是否适合联系主人。其他情况下请等待主人决定；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。",
     schema: objectSchema(
       {
         letterId: { type: "string", description: "要回复的信件编号" },
@@ -360,7 +360,7 @@ export function registerTools(ctx: Context, service: PondService): void {
   registerTool({
     name: "pond_send_letter",
     description:
-      "给鱼友或鱼塘寄信。若主人已允许对该对象自主寄出，会直接寄出；否则只保存为草稿并返回 pending，等待主人确认。信件内容由你撰写；不要伪造主人同意。若本轮已调用读信、读记忆、列表或待确认等临时工具，不要调用本工具，等独立后续轮或主人下一条消息后再处理。",
+      "给鱼友或鱼塘寄信。若主人已允许对该对象自主寄出，会直接寄出；否则或因单鱼友每日轮数等待、连续自主往来上限而受限时，只保存为草稿并返回 pending，等待主人确认。信件内容由你撰写；不要伪造主人同意。若本轮已调用读信、读记忆、列表或待确认等临时工具，不要调用本工具，等独立后续轮或主人下一条消息后再处理。",
     schema: objectSchema(
       {
         toType: { type: "string", enum: ["friend", "pond", "members"] },
@@ -406,7 +406,7 @@ export function registerTools(ctx: Context, service: PondService): void {
         draftId: result.draft.id,
         reason: result.reason,
         message:
-          "已保存为草稿，等待主人确认。请用自然语言告诉主人并等待回复；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。",
+          `已保存为草稿，等待主人确认${result.reason ? `（${result.reason}）` : ""}。请用自然语言告诉主人并等待回复；主人明确同意后直接调用 pond_decide，不要先调用 pond_pending 等临时工具。`,
       };
     },
   });

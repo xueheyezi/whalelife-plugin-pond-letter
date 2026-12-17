@@ -135,6 +135,12 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
         typeof body.pollIntervalMinutes === "number" ? body.pollIntervalMinutes : undefined,
       autonomousReplyDelaySeconds:
         typeof body.autonomousReplyDelaySeconds === "number" ? body.autonomousReplyDelaySeconds : undefined,
+      autoReplyDailyLimit:
+        typeof body.autoReplyDailyLimit === "number" ? body.autoReplyDailyLimit : undefined,
+      autoReplyCooldownMinutes:
+        typeof body.autoReplyCooldownMinutes === "number" ? body.autoReplyCooldownMinutes : undefined,
+      autoReplyConsecutiveLimit:
+        typeof body.autoReplyConsecutiveLimit === "number" ? body.autoReplyConsecutiveLimit : undefined,
     });
     sendJson(res, 200, { ok: true, state });
   });

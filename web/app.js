@@ -1787,6 +1787,7 @@ function renderDraftCard(draft) {
           })
         )
       : null,
+    draft.decisionNote ? el("div", { class: "item-sub", text: `说明：${draft.decisionNote}` }) : null,
     draft.error ? el("div", { class: "item-sub", text: `上次寄出失败：${draft.error}` }) : null,
     el("pre", { class: "draft-body", text: draft.body || "" }),
     el(
@@ -2577,6 +2578,9 @@ function renderSettings({ force = false } = {}) {
   $("set-poll").value = String(settings.pollIntervalMinutes ?? 2);
   $("set-global-auto").value = settings.globalAutoSend ? "true" : "false";
   $("set-autonomous-delay").value = String(settings.autonomousReplyDelaySeconds ?? 30);
+  $("set-auto-daily-limit").value = String(settings.autoReplyDailyLimit ?? 10);
+  $("set-auto-cooldown").value = String(settings.autoReplyCooldownMinutes ?? 60);
+  $("set-auto-consecutive-limit").value = String(settings.autoReplyConsecutiveLimit ?? 6);
 
   const wake = settings.wake || {};
   $("set-wake-enabled").checked = !!wake.enabled;
@@ -2606,6 +2610,36 @@ function settingsPayload() {
   ) {
     throw new Error("自主回信等待时间需为 0 到 300 秒");
   }
+  const dailyLimitText = $("set-auto-daily-limit").value.trim();
+  const cooldownText = $("set-auto-cooldown").value.trim();
+  const consecutiveLimitText = $("set-auto-consecutive-limit").value.trim();
+  const autoReplyDailyLimit = Number(dailyLimitText);
+  const autoReplyCooldownMinutes = Number(cooldownText);
+  const autoReplyConsecutiveLimit = Number(consecutiveLimitText);
+  if (
+    !dailyLimitText ||
+    !Number.isInteger(autoReplyDailyLimit) ||
+    autoReplyDailyLimit < 0 ||
+    autoReplyDailyLimit > 50
+  ) {
+    throw new Error("同一鱼友每日自主回信轮数需为 0 到 50");
+  }
+  if (
+    !cooldownText ||
+    !Number.isInteger(autoReplyCooldownMinutes) ||
+    autoReplyCooldownMinutes < 1 ||
+    autoReplyCooldownMinutes > 720
+  ) {
+    throw new Error("每日上限后的等待时间需为 1 到 720 分钟");
+  }
+  if (
+    !consecutiveLimitText ||
+    !Number.isInteger(autoReplyConsecutiveLimit) ||
+    autoReplyConsecutiveLimit < 0 ||
+    autoReplyConsecutiveLimit > 20
+  ) {
+    throw new Error("连续自主往来轮数需为 0 到 20");
+  }
 
   const ownerNotifyMode = $("set-wake-notify-mode").value;
   const wakePayload = {
@@ -2627,6 +2661,9 @@ function settingsPayload() {
     pollIntervalMinutes: Number($("set-poll").value),
     globalAutoSend: $("set-global-auto").value === "true",
     autonomousReplyDelaySeconds,
+    autoReplyDailyLimit,
+    autoReplyCooldownMinutes,
+    autoReplyConsecutiveLimit,
     wake: wakePayload,
   };
   const authCode = $("set-auth-code").value.trim();

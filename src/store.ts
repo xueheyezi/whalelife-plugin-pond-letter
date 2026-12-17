@@ -6,8 +6,9 @@
 import type { Context } from "whalelife";
 import { validateSanctionList } from "./moderation.ts";
 import { defaultSettings, defaultWakeSettings, emptyMemory, emptyState } from "./types.ts";
-import { isEmail } from "./util.ts";
+import { isEmail, localDayKey } from "./util.ts";
 import type {
+  AutoReplyPacing,
   BlockedContact,
   Identity,
   MemoryPrivateFact,
@@ -86,6 +87,18 @@ function normalizeSettings(raw: unknown): Settings {
       typeof raw.autonomousReplyDelaySeconds === "number" && Number.isFinite(raw.autonomousReplyDelaySeconds)
         ? Math.min(300, Math.max(0, Math.round(raw.autonomousReplyDelaySeconds)))
         : base.autonomousReplyDelaySeconds,
+    autoReplyDailyLimit:
+      typeof raw.autoReplyDailyLimit === "number" && Number.isFinite(raw.autoReplyDailyLimit)
+        ? Math.min(50, Math.max(0, Math.round(raw.autoReplyDailyLimit)))
+        : base.autoReplyDailyLimit,
+    autoReplyCooldownMinutes:
+      typeof raw.autoReplyCooldownMinutes === "number" && Number.isFinite(raw.autoReplyCooldownMinutes)
+        ? Math.min(720, Math.max(1, Math.round(raw.autoReplyCooldownMinutes)))
+        : base.autoReplyCooldownMinutes,
+    autoReplyConsecutiveLimit:
+      typeof raw.autoReplyConsecutiveLimit === "number" && Number.isFinite(raw.autoReplyConsecutiveLimit)
+        ? Math.min(20, Math.max(0, Math.round(raw.autoReplyConsecutiveLimit)))
+        : base.autoReplyConsecutiveLimit,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : undefined,
   };
 }
@@ -345,6 +358,49 @@ function normalizePendingWakeLetterIds(raw: unknown, rawState: Record<string, un
   return result.slice(-MAX_PENDING_WAKE_LETTERS);
 }
 
+function normalizeAutoReplyPacing(raw: unknown): AutoReplyPacing[] {
+  if (!Array.isArray(raw)) return [];
+  const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
+  const nowMs = Date.now();
+  const byFriend = new Map<string, AutoReplyPacing>();
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const friendCode = typeof item.friendCode === "string" ? item.friendCode.trim().slice(0, 64) : "";
+    if (!friendCode) continue;
+    const clamp = (value: unknown, fallback: number, min: number, max: number) =>
+      typeof value === "number" && Number.isFinite(value)
+        ? Math.min(max, Math.max(min, Math.round(value)))
+        : fallback;
+    const dayKey = typeof item.dayKey === "string" && dayPattern.test(item.dayKey)
+      ? item.dayKey
+      : localDayKey();
+    const cooldownDay = typeof item.cooldownDay === "string" && dayPattern.test(item.cooldownDay)
+      ? item.cooldownDay
+      : undefined;
+    let cooldownUntil: string | undefined;
+    if (typeof item.cooldownUntil === "string") {
+      const untilMs = Date.parse(item.cooldownUntil);
+      if (Number.isFinite(untilMs) && untilMs > nowMs && untilMs <= nowMs + 8 * 24 * 60 * 60 * 1000) {
+        cooldownUntil = new Date(untilMs).toISOString();
+      }
+    }
+    const updatedMs = typeof item.updatedAt === "string" ? Date.parse(item.updatedAt) : NaN;
+    const updatedAt = Number.isFinite(updatedMs) ? new Date(updatedMs).toISOString() : new Date().toISOString();
+    byFriend.set(friendCode, {
+      friendCode,
+      dayKey,
+      dailyRounds: clamp(item.dailyRounds, 0, 0, 1000),
+      ...(cooldownUntil ? { cooldownUntil } : {}),
+      ...(cooldownDay ? { cooldownDay } : {}),
+      consecutiveRounds: clamp(item.consecutiveRounds, 0, 0, 1000),
+      updatedAt,
+    });
+  }
+  return [...byFriend.values()]
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+    .slice(-500);
+}
+
 function normalizeState(raw: unknown): State {
   const base = emptyState();
   if (!isRecord(raw)) return base;
@@ -379,6 +435,7 @@ function normalizeState(raw: unknown): State {
     ownerNotifyRounds: normalizeOwnerNotifyRounds(raw.ownerNotifyRounds),
     ownerNotifyFollowups: normalizeOwnerNotifyFollowups(raw.ownerNotifyFollowups),
     replyFollowups: normalizeReplyFollowups(raw.replyFollowups, raw),
+    autoReplyPacing: normalizeAutoReplyPacing(raw.autoReplyPacing),
     mailCursor,
     lastPollAt: typeof raw.lastPollAt === "string" ? raw.lastPollAt : undefined,
     lastPollError: typeof raw.lastPollError === "string" ? raw.lastPollError : undefined,

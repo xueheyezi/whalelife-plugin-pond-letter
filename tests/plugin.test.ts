@@ -190,6 +190,9 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   assert.equal(initial.json.ok, true);
   assert.equal(initial.json.state.configured, false);
   assert.equal(initial.json.state.settings.autonomousReplyDelaySeconds, 30);
+  assert.equal(initial.json.state.settings.autoReplyDailyLimit, 10);
+  assert.equal(initial.json.state.settings.autoReplyCooldownMinutes, 60);
+  assert.equal(initial.json.state.settings.autoReplyConsecutiveLimit, 6);
   assert.match(initial.json.state.identity.code, /^wl-[a-z0-9]{10}$/);
 
   const missingCode = await call("conversation", "GET", "/plugins/pond-letter/api/conversation");
@@ -201,10 +204,16 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
     displayName: "小鱼",
     authCode: "secret-auth-code",
     autonomousReplyDelaySeconds: 120,
+    autoReplyDailyLimit: 12,
+    autoReplyCooldownMinutes: 30,
+    autoReplyConsecutiveLimit: 5,
   });
   assert.equal(saved.json.ok, true);
   assert.equal(saved.json.state.configured, true);
   assert.equal(saved.json.state.settings.autonomousReplyDelaySeconds, 120);
+  assert.equal(saved.json.state.settings.autoReplyDailyLimit, 12);
+  assert.equal(saved.json.state.settings.autoReplyCooldownMinutes, 30);
+  assert.equal(saved.json.state.settings.autoReplyConsecutiveLimit, 5);
   assert.ok(!JSON.stringify(saved.json).includes("secret-auth-code"), "状态接口不得回传授权码");
   const invalidDelay = await call("settings", "POST", "/plugins/pond-letter/api/settings", {
     autonomousReplyDelaySeconds: 301,
@@ -213,6 +222,14 @@ test("插件入口注册页面、固定 API 路由、工具与上下文提供者
   assert.equal(invalidDelay.json.ok, false);
   assert.match(invalidDelay.json.error, /0 到 300 秒/);
   assert.equal((files.peek("settings.json") as any).autonomousReplyDelaySeconds, 120);
+
+  const invalidPacing = await call("settings", "POST", "/plugins/pond-letter/api/settings", {
+    autoReplyDailyLimit: 51,
+  });
+  assert.equal(invalidPacing.status, 400);
+  assert.equal(invalidPacing.json.ok, false);
+  assert.match(invalidPacing.json.error, /0 到 50 轮/);
+  assert.equal((files.peek("settings.json") as any).autoReplyDailyLimit, 12);
 
   const preview = await call("friend-card-preview", "POST", "/plugins/pond-letter/api/friend-card-preview", {
     card: saved.json.state.identity.friendCard,

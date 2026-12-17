@@ -423,10 +423,14 @@ test("旧版设置和状态会补齐主人通知策略与后续轮字段", async
   assert.equal(store.getSettings().wake.ownerNotifyMode, "important");
   assert.equal(store.getSettings().wake.ownerNotifyAfterRounds, 3);
   assert.equal(store.getSettings().autonomousReplyDelaySeconds, 30);
+  assert.equal(store.getSettings().autoReplyDailyLimit, 10);
+  assert.equal(store.getSettings().autoReplyCooldownMinutes, 60);
+  assert.equal(store.getSettings().autoReplyConsecutiveLimit, 6);
   assert.deepEqual(store.getState().ownerNotifyRounds, []);
   assert.deepEqual(store.getState().ownerNotifyFollowups, []);
   assert.deepEqual(store.getState().pendingWakeLetterIds, []);
   assert.deepEqual(store.getState().replyFollowups, []);
+  assert.deepEqual(store.getState().autoReplyPacing, []);
   await assert.rejects(
     () => new PondService(fakeContext(files), store, new MemoryTransport()).updateSettings({
       wake: { ownerNotifyAfterRounds: 0 },
@@ -2036,6 +2040,72 @@ test("自主回信等待时间默认 30 秒并校验 0 到 300 秒", async () =>
   }
 });
 
+test("自主往来保护默认 10/60/6，校验范围并持久化", async () => {
+  const transport = new MemoryTransport();
+  const a = await makeService("pacing-settings@qq.com", transport);
+  try {
+    const defaults = a.store.getSettings();
+    assert.equal(defaults.autoReplyDailyLimit, 10);
+    assert.equal(defaults.autoReplyCooldownMinutes, 60);
+    assert.equal(defaults.autoReplyConsecutiveLimit, 6);
+    await assert.rejects(
+      () => a.service.updateSettings({ autoReplyDailyLimit: -1 }),
+      /0 到 50 轮/,
+    );
+    await assert.rejects(
+      () => a.service.updateSettings({ autoReplyDailyLimit: 51 }),
+      /0 到 50 轮/,
+    );
+    await assert.rejects(
+      () => a.service.updateSettings({ autoReplyCooldownMinutes: 0 }),
+      /1 到 720 分钟/,
+    );
+    await assert.rejects(
+      () => a.service.updateSettings({ autoReplyCooldownMinutes: 721 }),
+      /1 到 720 分钟/,
+    );
+    await assert.rejects(
+      () => a.service.updateSettings({ autoReplyConsecutiveLimit: -1 }),
+      /0 到 20 轮/,
+    );
+    await assert.rejects(
+      () => a.service.updateSettings({ autoReplyConsecutiveLimit: 21 }),
+      /0 到 20 轮/,
+    );
+
+    await a.service.updateSettings({
+      autoReplyDailyLimit: 8,
+      autoReplyCooldownMinutes: 45,
+      autoReplyConsecutiveLimit: 4,
+    });
+    const saved = a.files.peek("settings.json") as any;
+    assert.equal(saved.autoReplyDailyLimit, 8);
+    assert.equal(saved.autoReplyCooldownMinutes, 45);
+    assert.equal(saved.autoReplyConsecutiveLimit, 4);
+    const publicState = await a.service.publicState();
+    assert.equal(publicState.settings.autoReplyDailyLimit, 8);
+    assert.equal(publicState.settings.autoReplyCooldownMinutes, 45);
+    assert.equal(publicState.settings.autoReplyConsecutiveLimit, 4);
+
+    await a.store.mutateState((state) => {
+      state.autoReplyPacing.push({
+        friendCode: "wl-aaaaaaaaaa",
+        dayKey: "2026-12-18",
+        dailyRounds: 8,
+        cooldownDay: "2026-12-18",
+        cooldownUntil: new Date(Date.now() + 60_000).toISOString(),
+        consecutiveRounds: 2,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+    await a.service.updateSettings({ autoReplyDailyLimit: 0 });
+    assert.equal(a.store.getState().autoReplyPacing[0]?.cooldownUntil, undefined);
+    assert.equal(a.store.getState().autoReplyPacing[0]?.cooldownDay, undefined);
+  } finally {
+    a.service.dispose();
+  }
+});
+
 test("自主回信等待基准包含同鱼友最近成功去信并拒绝超长等待", async () => {
   const first = await prepareFollowupFish("latest-outgoing");
   try {
@@ -2708,4 +2778,318 @@ test("往来超过 200 封时全部返回后再生效已读状态", async () => 
   assert.equal(conversation.markedRead, 205);
   assert.equal(conversation.letters[0].subject, "历史 0");
   assert.equal(conversation.letters.at(-1)?.subject, "历史 204");
+});
+
+test("连续自主往来达到上限后转待确认，主人确认或直寄后重新计数", async () => {
+  const first = await prepareFollowupFish("pacing-consecutive");
+  try {
+    await first.a.service.updateSettings({
+      autoReplyDailyLimit: 0,
+      autoReplyConsecutiveLimit: 1,
+    });
+    const firstDraft = await first.a.service.createReplyDraft({
+      letterId: first.incoming.id,
+      body: "第一封自主回信。",
+    });
+    const firstScheduled = await first.a.service.scheduleAutonomousReply(firstDraft.id, {
+      sessionId: "s1",
+      permission: "full",
+    });
+    assert.equal(firstScheduled.scheduled, true);
+    const firstSent = await first.a.service.sendAutonomousReply(firstScheduled.followup!.id, {
+      sessionId: "s1",
+      platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+      action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+    });
+    assert.equal(firstSent.status, "sent");
+    await first.b.service.pollNow();
+    let pacing = first.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === first.codeB,
+    );
+    assert.equal(pacing?.dailyRounds, 1);
+    assert.equal(pacing?.consecutiveRounds, 1);
+    assert.equal(pacing?.cooldownUntil, undefined, "每日轮数设为 0 时不应进入等待");
+
+    await first.b.service.sendOwnerLetter({
+      toType: "friend",
+      toId: first.codeA,
+      body: "连续上限测试的第二封来信。",
+    });
+    assert.equal((await first.a.service.pollNow()).received, 1);
+    const secondIncoming = first.a.store.getState().letters.find(
+      (letter) => letter.direction === "in" && letter.body === "连续上限测试的第二封来信。",
+    );
+    assert.ok(secondIncoming);
+    const secondDraft = await first.a.service.createReplyDraft({
+      letterId: secondIncoming!.id,
+      body: "第二封应当转待确认的回信。",
+    });
+    const blocked = await first.a.service.scheduleAutonomousReply(secondDraft.id, {
+      sessionId: "s1",
+      permission: "full",
+    });
+    assert.equal(blocked.scheduled, false);
+    assert.match(blocked.reason ?? "", /连续自主往来已达 1 轮/);
+    assert.equal(
+      first.a.store.getState().drafts.find((draft) => draft.id === secondDraft.id)?.status,
+      "pending",
+    );
+    assert.match(
+      first.a.store.getState().drafts.find((draft) => draft.id === secondDraft.id)?.decisionNote ?? "",
+      /连续自主往来/,
+    );
+
+    await first.a.service.approveDraft(secondDraft.id, "主人确认寄出");
+    await first.b.service.pollNow();
+    pacing = first.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === first.codeB,
+    );
+    assert.equal(pacing?.consecutiveRounds, 0, "主人确认草稿后连续轮数应清零");
+    assert.equal(pacing?.dailyRounds, 1, "主人确认不计入自主每日轮数");
+
+    await first.b.service.sendOwnerLetter({
+      toType: "friend",
+      toId: first.codeA,
+      body: "重新计数后的第三封来信。",
+    });
+    assert.equal((await first.a.service.pollNow()).received, 1);
+    const thirdIncoming = first.a.store.getState().letters.find(
+      (letter) => letter.direction === "in" && letter.body === "重新计数后的第三封来信。",
+    );
+    assert.ok(thirdIncoming);
+    const thirdDraft = await first.a.service.createReplyDraft({
+      letterId: thirdIncoming!.id,
+      body: "重新计数后可以再次自主回信。",
+    });
+    const thirdScheduled = await first.a.service.scheduleAutonomousReply(thirdDraft.id, {
+      sessionId: "s1",
+      permission: "full",
+    });
+    assert.equal(thirdScheduled.scheduled, true);
+    const thirdSent = await first.a.service.sendAutonomousReply(thirdScheduled.followup!.id, {
+      sessionId: "s1",
+      platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+      action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+    });
+    assert.equal(thirdSent.status, "sent");
+    pacing = first.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === first.codeB,
+    );
+    assert.equal(pacing?.consecutiveRounds, 1);
+
+    await first.a.service.sendOwnerLetter({
+      toType: "friend",
+      toId: first.codeB,
+      body: "主人直接寄出一封，重新计算连续轮数。",
+    });
+    pacing = first.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === first.codeB,
+    );
+    assert.equal(pacing?.consecutiveRounds, 0, "主人亲自寄信后连续轮数应清零");
+    assert.equal(pacing?.dailyRounds, 2);
+  } finally {
+    first.a.service.dispose();
+    first.b.service.dispose();
+  }
+});
+
+test("每日自主往来达到轮数后进入等待，等待结束可继续且新的一天重新计数", async () => {
+  const daily = await prepareFollowupFish("pacing-daily");
+  const other = await makeService("followup-pacing-daily-c@qq.com", daily.transport);
+  try {
+    const { codeB: codeC } = await connectFish(daily.a, other);
+    await daily.a.service.setFriendAutoSend(codeC, true);
+    await daily.a.service.updateSettings({
+      autoReplyDailyLimit: 2,
+      autoReplyCooldownMinutes: 30,
+      autoReplyConsecutiveLimit: 0,
+    });
+
+    const first = await daily.a.service.sendFishLetter({
+      toType: "friend",
+      toId: daily.codeB,
+      body: "每日轮数第一封。",
+    });
+    const second = await daily.a.service.sendFishLetter({
+      toType: "friend",
+      toId: daily.codeB,
+      body: "每日轮数第二封。",
+    });
+    assert.equal(first.status, "sent");
+    assert.equal(second.status, "sent");
+    let pacing = daily.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === daily.codeB,
+    );
+    assert.equal(pacing?.dailyRounds, 2);
+    assert.ok(pacing?.cooldownUntil);
+    const cooldownUntil = pacing!.cooldownUntil!;
+    const cooldownMs = Date.parse(cooldownUntil);
+    assert.ok(cooldownMs > Date.now() + 29 * 60_000);
+    assert.ok(cooldownMs <= Date.now() + 31 * 60_000);
+
+    const blocked = await daily.a.service.sendFishLetter({
+      toType: "friend",
+      toId: daily.codeB,
+      body: "等待期间直接寄出应转为草稿。",
+    });
+    assert.equal(blocked.status, "pending");
+    assert.match(blocked.status === "pending" ? blocked.reason : "", /今日自动往来已满 2 轮/);
+    assert.match(
+      blocked.status === "pending" ? blocked.draft.decisionNote ?? "" : "",
+      /等待约 30 分钟/,
+    );
+
+    const otherSend = await daily.a.service.sendFishLetter({
+      toType: "friend",
+      toId: codeC,
+      body: "其他鱼友不受等待影响。",
+    });
+    assert.equal(otherSend.status, "sent");
+    assert.equal(
+      daily.a.store.getState().autoReplyPacing.find((item) => item.friendCode === codeC)?.dailyRounds,
+      1,
+    );
+    assert.equal(
+      daily.a.store.getState().autoReplyPacing.find((item) => item.friendCode === codeC)?.cooldownUntil,
+      undefined,
+    );
+
+    await daily.b.service.sendOwnerLetter({
+      toType: "friend",
+      toId: daily.codeA,
+      body: "等待时段里的新来信。",
+    });
+    assert.equal((await daily.a.service.pollNow()).received, 1);
+    const incoming = daily.a.store.getState().letters.find(
+      (letter) => letter.direction === "in" && letter.body === "等待时段里的新来信。",
+    );
+    assert.ok(incoming);
+    const draft = await daily.a.service.createReplyDraft({
+      letterId: incoming!.id,
+      body: "等待结束后再寄出的回信。",
+    });
+    const scheduled = await daily.a.service.scheduleAutonomousReply(draft.id, {
+      sessionId: "s1",
+      permission: "full",
+    });
+    assert.equal(scheduled.scheduled, true);
+    assert.equal(scheduled.followup?.notBefore, cooldownUntil);
+    await assert.rejects(
+      () => daily.a.service.sendAutonomousReply(scheduled.followup!.id, {
+        sessionId: "s1",
+        platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+        action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+      }),
+      /尚未到允许发送的时间/,
+    );
+
+    const past = new Date(Date.now() - 1000).toISOString();
+    await daily.a.store.mutateState((state) => {
+      const entry = state.autoReplyPacing.find((item) => item.friendCode === daily.codeB);
+      if (entry) entry.cooldownUntil = past;
+      const followup = state.replyFollowups.find(
+        (item) => item.id === scheduled.followup!.id,
+      );
+      if (followup) followup.notBefore = past;
+    });
+    const sentAfterWait = await daily.a.service.sendAutonomousReply(scheduled.followup!.id, {
+      sessionId: "s1",
+      platform: AUTONOMOUS_REPLY_ORIGIN_PLATFORM,
+      action: AUTONOMOUS_REPLY_ORIGIN_ACTION,
+    });
+    assert.equal(sentAfterWait.status, "sent");
+    pacing = daily.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === daily.codeB,
+    );
+    assert.equal(pacing?.dailyRounds, 3);
+    assert.equal(pacing?.cooldownUntil, undefined);
+    assert.ok(pacing?.cooldownDay);
+
+    const sameDayContinue = await daily.a.service.sendFishLetter({
+      toType: "friend",
+      toId: daily.codeB,
+      body: "等待结束后当天可以继续自动回信。",
+    });
+    assert.equal(sameDayContinue.status, "sent");
+    pacing = daily.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === daily.codeB,
+    );
+    assert.equal(pacing?.dailyRounds, 4);
+    assert.equal(pacing?.cooldownUntil, undefined, "同一天只触发一次等待");
+
+    await daily.a.store.mutateState((state) => {
+      const entry = state.autoReplyPacing.find((item) => item.friendCode === daily.codeB);
+      if (!entry) return;
+      entry.dayKey = "2000-01-01";
+      entry.cooldownDay = "2000-01-01";
+      entry.dailyRounds = 2;
+      delete entry.cooldownUntil;
+    });
+    const newDayFirst = await daily.a.service.sendFishLetter({
+      toType: "friend",
+      toId: daily.codeB,
+      body: "新的一天第一封。",
+    });
+    assert.equal(newDayFirst.status, "sent");
+    pacing = daily.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === daily.codeB,
+    );
+    assert.notEqual(pacing?.dayKey, "2000-01-01");
+    assert.equal(pacing?.dailyRounds, 1);
+    assert.equal(pacing?.cooldownUntil, undefined);
+    const newDaySecond = await daily.a.service.sendFishLetter({
+      toType: "friend",
+      toId: daily.codeB,
+      body: "新的一天第二封。",
+    });
+    assert.equal(newDaySecond.status, "sent");
+    pacing = daily.a.store.getState().autoReplyPacing.find(
+      (item) => item.friendCode === daily.codeB,
+    );
+    assert.equal(pacing?.dailyRounds, 2);
+    assert.ok(pacing?.cooldownUntil, "新的一天达到轮数后应重新进入等待");
+  } finally {
+    daily.a.service.dispose();
+    daily.b.service.dispose();
+    other.service.dispose();
+  }
+});
+
+test("移除或拉黑鱼友会清理其自主往来轮数与等待记录", async () => {
+  const transport = new MemoryTransport();
+  const a = await makeService("pacing-cleanup-a@qq.com", transport);
+  const b = await makeService("pacing-cleanup-b@qq.com", transport);
+  const c = await makeService("pacing-cleanup-c@qq.com", transport);
+  try {
+    const { codeB } = await connectFish(a, b);
+    const { codeB: codeC } = await connectFish(a, c);
+    await a.service.setFriendAutoSend(codeB, true);
+    await a.service.setFriendAutoSend(codeC, true);
+    assert.equal(
+      (await a.service.sendFishLetter({ toType: "friend", toId: codeB, body: "给 B。" })).status,
+      "sent",
+    );
+    assert.equal(
+      (await a.service.sendFishLetter({ toType: "friend", toId: codeC, body: "给 C。" })).status,
+      "sent",
+    );
+    assert.equal(a.store.getState().autoReplyPacing.length, 2);
+
+    await a.service.removeFriend(codeB);
+    assert.equal(
+      a.store.getState().autoReplyPacing.some((item) => item.friendCode === codeB),
+      false,
+    );
+    assert.equal(
+      a.store.getState().autoReplyPacing.some((item) => item.friendCode === codeC),
+      true,
+    );
+
+    await a.service.blockFriend(codeC);
+    assert.equal(a.store.getState().autoReplyPacing.length, 0);
+  } finally {
+    a.service.dispose();
+    b.service.dispose();
+    c.service.dispose();
+  }
 });

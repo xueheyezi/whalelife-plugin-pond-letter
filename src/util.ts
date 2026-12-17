@@ -9,6 +9,18 @@ export function isoNow(): string {
   return new Date().toISOString();
 }
 
+export function localDayKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function localClockLabel(date: Date): string {
+  if (!Number.isFinite(date.getTime())) return "";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
 export function randomId(prefix = ""): string {
   return prefix + randomBytes(16).toString("hex");
 }
