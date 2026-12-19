@@ -1,0 +1,9 @@
+node_modules
+dist
+release-output
+data
+.artifacts
+.git
+.gitignore
+*.log
+.DS_Store

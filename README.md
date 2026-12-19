@@ -112,6 +112,27 @@ GitHub Actions 的 `CI` 工作流会在 `ubuntu-latest` 与 `windows-latest` 上
 
 `types/whalelife.d.ts` 声明了本插件实际使用的 WhaleLife 插件 API 1.0.0 契约。类型检查只引用仓库内声明和已安装依赖，不依赖 WhaleLife 主仓源码或额外网络文件，因此干净 checkout 可直接执行 `npm ci && npm run check`。
 
+Docker 验证分两层：
+
+**1. 挂载到真实 WhaleLife Linux 镜像的插件目录做集成测试（推荐）**
+
+脚本会先构建 `dist/`，写入临时数据卷的 `plugins/pond-letter/`，启动 WhaleLife 镜像（默认 `docker.lan/whalelife:latest`，可用 `WHALELIFE_IMAGE` 覆盖），然后实际登录控制台，验证插件页、脚本、`api/state`、设置持久化、鱼码/好友卡生成以及宿主日志中的插件加载记录：
+
+```sh
+npm run test:docker
+# 或指定镜像
+WHALELIFE_IMAGE=ghcr.io/iinukami/whalelife:latest npm run test:docker
+```
+
+**2. 纯 Node 24 Alpine 单元/类型/构建验证**
+
+```sh
+# 可用 NPM_REGISTRY=https://registry.npmmirror.com 指定镜像源
+docker compose -f docker-compose.test.yml run --rm test
+# 或
+npm run test:linux
+```
+
 `npm run build` 生成 `dist/`（`index.ts`、打包后的 `main.js`、`web/`、清单、文档与许可文件）。在主仓目录生成社区安装包：
 
 ```sh
