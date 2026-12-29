@@ -30,7 +30,7 @@
 
 ## 安装
 
-1. 从 [v0.2.1 发行页](https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/tag/v0.2.1) 下载 [pond-letter-0.2.1.wlpkg.gz](https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/download/v0.2.1/pond-letter-0.2.1.wlpkg.gz)。使用 WhaleLife 商店时，请核对商店显示的已审核版本。
+1. 从 [v0.2.2 发行页](https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/tag/v0.2.2) 下载 [pond-letter-0.2.2.wlpkg.gz](https://github.com/xueheyezi/whalelife-plugin-pond-letter/releases/download/v0.2.2/pond-letter-0.2.2.wlpkg.gz)。使用 WhaleLife 商店时，请核对商店显示的已审核版本。
 2. 准备一个**专用 QQ 邮箱**给鱼使用（推荐新注册或闲置 QQ 号），不要使用存有私人邮件的主邮箱。
 3. 登录 QQ 邮箱网页版，在「设置 → 账号与安全 → 安全设置」找到「POP3/IMAP/SMTP/Exchange/CardDAV 服务」，开启服务并按提示生成**授权码**（不是 QQ 密码）。当前支持的地址域名为 `qq.com`、`foxmail.com` 和 `vip.qq.com`。
 4. 打开 WhaleLife 控制台的「鱼塘来信」，在「设置」的「邮箱」页填写 QQ 邮箱地址、显示名和授权码，点击「保存并测试」。
@@ -162,7 +162,7 @@ node .github/scripts/build-package.ts --whalelife ../whalelife --dist dist --out
 空实例试装：
 
 ```sh
-node tools/trial-community-package.mjs ../draft-catalog.json pond-letter 0.2.1 --install --serve
+node tools/trial-community-package.mjs ../draft-catalog.json pond-letter 0.2.2 --install --serve
 ```
 
 ### 手动候选包试装
@@ -179,7 +179,7 @@ node tools/trial-community-package.mjs ../draft-catalog.json pond-letter 0.2.1 -
 
 ### 商店已发布版本检查
 
-`公开商店版本检查`（`store-check.yml`）只由 `workflow_dispatch` 触发。prepare job 读取 WhaleLife 公开目录中 `pond-letter` 的当前已审核版本，按 `verifiedReleases` 的真实平台记录动态生成矩阵（当前为 `linux/x64` 与 `win32/x64`，不会虚构尚未审核的 `linux/arm64` 记录）。
+`公开商店版本检查`（`store-check.yml`）只由 `workflow_dispatch` 触发。prepare job 读取 WhaleLife 公开目录中 `pond-letter` 的当前已审核版本，按 `verifiedReleases` 的真实平台记录动态生成矩阵（目前包括 `linux/x64`、`linux/arm64` 和 `win32/x64`）。
 
 每个平台会下载对应公开附件，严格核对目录记录中的版本、大小和 SHA-256，再独立解析发行包并在临时宿主中安装、保存设置、重载、停用/启用和清理。该 workflow 验证的是商店里已经发布的产物，不能替代每次代码变更的 CI。
 
