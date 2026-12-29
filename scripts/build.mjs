@@ -37,6 +37,7 @@ async function main() {
   await rm(dist, { recursive: true, force: true });
   await mkdir(dist, { recursive: true });
 
+  const webpBinary = "@dusrel/image-webp/codec/webp_dec.wasm";
   const result = await build({
     absWorkingDir: root,
     entryPoints: ["index.ts"],
@@ -46,6 +47,9 @@ async function main() {
     format: "esm",
     target: "node24",
     legalComments: "none",
+    define: {
+      WEBP_DECODER_BASE64: JSON.stringify((await readFile(join(root, "node_modules", webpBinary))).toString("base64")),
+    },
     banner: {
       js: '/*! Copyright (c) 2026 Pond Letter contributors. SPDX-License-Identifier: AGPL-3.0-only. Additional terms: see LICENSE-ADDITIONAL. */\nimport { createRequire as __pondCreateRequire } from "node:module"; const require = __pondCreateRequire(import.meta.url);',
     },
@@ -62,12 +66,19 @@ async function main() {
     await cp(join(root, from), join(dist, to));
   }
 
-  const inputs = Object.keys(result.metafile?.inputs ?? {}).filter((path) => path.includes("node_modules/"));
+  const inputs = Object.values(result.metafile.outputs).flatMap(output =>
+    Object.entries(output.inputs).filter(([, info]) => info.bytesInOutput > 0).map(([path]) => path));
   const packages = [...new Set(inputs.map((path) => {
     const match = /node_modules\/(@[^/]+\/[^/]+|[^/]+)/.exec(path);
     return match ? match[1] : "";
   }).filter(Boolean))].sort();
-  await writeFile(join(dist, "BUILD.json"), JSON.stringify({ packages }, null, 2) + "\n", "utf8");
+  const codecs = inputs.filter(path => /^node_modules\/(jpeg-js|@dusrel\/image-webp)\//.test(path))
+    .map(path => path.slice("node_modules/".length));
+  codecs.push(webpBinary);
+  if (!codecs.includes("jpeg-js/lib/decoder.js") || !codecs.includes("@dusrel/image-webp/codec/webp_dec.js") ||
+      codecs.some(path => /encoder|webp_enc/.test(path))) throw new Error("头像解码器构建清单异常");
+  await writeFile(join(dist, "BUILD.json"), JSON.stringify({ packages, codecs }, null, 2) + "\n", "utf8");
+  await import("./generate-notices.mjs");
 
   const manifest = await readFile(join(dist, "plugin.yaml"), "utf8");
   if (!new RegExp(`^id:\\s*${sourceId}\\s*$`, "m").test(manifest)

@@ -55,11 +55,62 @@ export function icon(name) {
   return svg;
 }
 
-export function avatar(code) {
-  const number = Array.from(code || "").reduce((n, c) => (31 * n + c.charCodeAt(0)) >>> 0, 0) % 9;
+// Avatars exchanged during the friend handshake are raster images only. Re-check the
+// shape here as defense in depth: the page must never turn untrusted text into a URL.
+const AVATAR_PATTERN = /^(png|jpeg|webp):([A-Za-z0-9+/]+={0,2})$/;
+const AVATAR_MIMES = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp" };
+const MAX_AVATAR_DATA_URL = 5 + 10924;
+let avatars = new Map();
+
+export function isSafeAvatar(value) {
+  if (typeof value !== "string" || value.length > MAX_AVATAR_DATA_URL) return false;
+  const match = AVATAR_PATTERN.exec(value);
+  if (!match || match[2].length % 4 !== 0) return false;
+  try {
+    if (atob(match[2]).length > 8192) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+export function avatarDataUrl(value) {
+  if (!isSafeAvatar(value)) return null;
+  const sep = value.indexOf(":");
+  return "data:" + AVATAR_MIMES[value.slice(0, sep)] + ";base64," + value.slice(sep + 1);
+}
+
+export function setAvatars(map) {
+  avatars = new Map();
+  if (!map || typeof map !== "object") return;
+  for (const [code, value] of Object.entries(map)) {
+    if (isSafeAvatar(value)) avatars.set(code, value);
+  }
+}
+
+function fishNumber(code) {
+  return Array.from(code || "").reduce((n, c) => (31 * n + c.charCodeAt(0)) >>> 0, 0) % 9;
+}
+
+export function avatar(code, custom = avatars.get(code)) {
   const span = document.createElement("span");
-  span.className = "avatar fish-" + number;
   span.setAttribute("aria-hidden", "true");
+  const src = custom ? avatarDataUrl(custom) : null;
+  if (src) {
+    span.className = "avatar has-image";
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    img.decoding = "async";
+    // Bytes can pass the header checks yet fail to decode; fall back to the fish color.
+    img.addEventListener("error", () => {
+      span.className = "avatar fish-" + fishNumber(code);
+      img.remove();
+    }, { once: true });
+    span.append(img);
+    return span;
+  }
+  span.className = "avatar fish-" + fishNumber(code);
   return span;
 }
 
@@ -89,7 +140,9 @@ export function promptAction(message, { title = "确认操作", accept = "确定
   const confirmButton = dialog.querySelector('[value="ok"]');
   confirmButton.textContent = accept;
   confirmButton.className = "btn " + (danger ? "destructive" : "primary");
-  dialog.querySelector('[value="cancel"]').textContent = cancel;
+  const cancelButton = dialog.querySelector('[value="cancel"]');
+  cancelButton.textContent = cancel;
+  cancelButton.hidden = !cancel;
   const other = dialog.querySelector('[value="discard"]');
   other.textContent = alternative;
   other.hidden = !alternative;

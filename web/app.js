@@ -398,10 +398,21 @@ function renderPanel(forceSettings = false) {
   }
 }
 
+function syncAvatars() {
+  const map = {};
+  const own = state?.identity?.code;
+  if (own && state?.settings?.avatar) map[own] = state.settings.avatar;
+  for (const friend of state?.friends || []) {
+    if (friend.avatar) map[friend.code] = friend.avatar;
+  }
+  ui.setAvatars(map);
+}
+
 function renderAll({ forceSettings = false, signature } = {}) {
   if (!state) return;
   stateGeneration++;
   lastRenderedStateSignature = signature || JSON.stringify(state);
+  syncAvatars();
   renderHeader();
   renderOnboarding();
   renderPanel(forceSettings);
@@ -1238,6 +1249,7 @@ function renderFriends() {
           el("label", { class: "auto-option" }, "寄信方式", select),
           remarkForm,
           el("div", { class: "item-actions" },
+            el("button", { type: "button", class: "text-btn", text: "发我的头像", onClick: (event) => void pushAvatar({ code: friend.code }, event.currentTarget) }),
             el("button", { type: "button", class: "text-btn", text: "举报", onClick: () => openReportPanel(friend.code) }),
             el("button", { type: "button", class: "text-btn danger", text: "移除鱼友", onClick: () => removeFriend(friend) }),
             el("button", { type: "button", class: "text-btn danger", text: "拉黑", onClick: () => blockFriend(friend) }))));
@@ -1352,7 +1364,8 @@ function renderRequestList(container, requests, incoming) {
           { class: "item-head" },
           el(
             "div",
-            {},
+            { class: "request-id" },
+            ui.avatar(request.code, request.avatar || null),
             el(
               "div",
               { class: "item-title" },
@@ -2361,9 +2374,150 @@ function syncOwnerNotifyFields() {
   $("set-wake-after-rounds-hint").classList.toggle("hidden", !afterRounds);
 }
 
+const MAX_AVATAR_EDGE = 128;
+const MAX_AVATAR_BYTES = 8192;
+
+function renderOwnAvatar(avatar) {
+  const box = $("own-avatar-preview");
+  const clearBtn = $("avatar-clear-btn");
+  const syncBtn = $("avatar-sync-btn");
+  if (!box) return;
+  clear(box);
+  const src = ui.avatarDataUrl(avatar);
+  box.classList.toggle("has-image", !!src);
+  if (src) {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    box.appendChild(img);
+  }
+  if (clearBtn) clearBtn.hidden = !src;
+  if (syncBtn) syncBtn.hidden = !src || !(state?.friends?.length);
+}
+
+async function compressAvatar(file) {
+  if (!file || !/^image\/(png|jpeg|webp)$/.test(file.type)) {
+    throw new Error("仅支持 PNG、JPEG 或 WebP 图片");
+  }
+  if (file.size > 8 * 1024 * 1024) throw new Error("图片太大了，请选 8MB 以内的图片");
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("这张图片打不开，换一张试试");
+  }
+  if (!bitmap.width || !bitmap.height) {
+    if (bitmap.close) bitmap.close();
+    throw new Error("这张图片是空的，换一张试试");
+  }
+  const scale = Math.min(1, MAX_AVATAR_EDGE / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const g = canvas.getContext("2d");
+  if (!g) throw new Error("浏览器无法处理这张图片");
+  try {
+    g.drawImage(bitmap, 0, 0, w, h);
+  } catch {
+    throw new Error("这张图片处理不了，换一张试试");
+  } finally {
+    if (bitmap.close) bitmap.close();
+  }
+  const toBlob = (type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+  // Prefer WebP for size; fall back to JPEG / PNG for browsers without WebP encoding.
+  const attempts = [
+    ["image/webp", [0.85, 0.7, 0.55, 0.4]],
+    ["image/jpeg", [0.85, 0.7, 0.55]],
+    ["image/png", [undefined]],
+  ];
+  for (const [type, qualities] of attempts) {
+    for (const quality of qualities) {
+      const blob = await toBlob(type, quality);
+      if (!blob || !blob.size) continue;
+      if (blob.size <= MAX_AVATAR_BYTES) {
+        if (!attempts.some(([supported]) => supported === blob.type)) continue;
+        const mime = blob.type.slice("image/".length);
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = "";
+        for (const byte of bytes) binary += String.fromCharCode(byte);
+        return mime + ":" + btoa(binary);
+      }
+    }
+  }
+  throw new Error("图片压缩后仍超过 8KB，请换一张更简单的图");
+}
+
+async function chooseAvatar(event) {
+  const input = event.target;
+  const file = input.files && input.files[0];
+  input.value = "";
+  if (!file) return;
+  await withSettingsLock(async () => {
+    const avatar = await compressAvatar(file);
+    const data = await api("/settings", { method: "POST", body: { avatar } });
+    applyState(data.state);
+    toast("头像已保存", "ok");
+  });
+}
+
+async function clearOwnAvatar() {
+  await withSettingsLock(async () => {
+    const data = await api("/settings", { method: "POST", body: { avatar: null } });
+    applyState(data.state);
+    toast("头像已移除", "ok");
+  });
+}
+
+let avatarPushInFlight = false;
+async function pushAvatar(target, button) {
+  if (avatarPushInFlight) {
+    toast("头像更新正在发送，请稍候", "info");
+    return;
+  }
+  avatarPushInFlight = true;
+  const syncBtn = $("avatar-sync-btn");
+  const restore = [];
+  for (const node of [button, syncBtn]) {
+    if (node && !node.disabled) {
+      node.disabled = true;
+      restore.push(node);
+    }
+  }
+  try {
+    const data = await api("/avatar-update", { method: "POST", body: target });
+    applyState(data.state);
+    const failed = Array.isArray(data.failed) ? data.failed : [];
+    if (data.auditWarning) {
+      const recipients = data.delivered.map((code) => labelForCode(code) + "（" + code + "）");
+      const lines = [data.auditWarning + "，以下是本次发送结果。"];
+      if (recipients.length) lines.push("已成功发送，请勿重复发送", ...recipients);
+      if (failed.length) lines.push("发送失败", ...failed.map((item) => item.code + " " + item.error));
+      // Keep the send lock until this result is acknowledged, even if another
+      // settings prompt was opened while waiting for delivery.
+      const dialog = $("confirm-dialog");
+      while (dialog.open) {
+        await new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+      }
+      await ui.promptAction(lines.join("\n"), { title: "头像发送结果", accept: "知道了", cancel: "" });
+    } else if (failed.length) {
+      toast(`已发给 ${data.sent} 位鱼友，${failed.length} 位失败：${failed.map((item) => item.code + " " + item.error).join("；")}`, "error");
+    } else {
+      toast(`头像已发给 ${data.sent} 位鱼友`, "ok");
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    avatarPushInFlight = false;
+    for (const node of restore) node.disabled = false;
+  }
+}
+
 function renderSettings({ force = false } = {}) {
   if (!state) return;
   const settings = state.settings;
+  renderOwnAvatar(settings.avatar || "");
   const authStatus = $("auth-status");
   authStatus.textContent = settings.hasAuthCode ? "已保存" : "未设置";
   authStatus.classList.toggle("missing", !settings.hasAuthCode);
@@ -2735,9 +2889,19 @@ function bindEvents() {
   $("clear-auth-btn").addEventListener("click", clearAuthCode);
   $("all-auto-off-btn").addEventListener("click", () => setAllAutoSend(false));
   $("all-auto-on-btn").addEventListener("click", () => setAllAutoSend(true));
-  $("settings-form").addEventListener("input", () => settingsModified());
-  $("settings-form").addEventListener("change", () => settingsModified());
+  const markSettingsEdit = (event) => {
+    if (event.target !== $("avatar-file")) settingsModified();
+  };
+  $("settings-form").addEventListener("input", markSettingsEdit);
+  $("settings-form").addEventListener("change", markSettingsEdit);
   $("set-wake-notify-mode").addEventListener("change", syncOwnerNotifyFields);
+  $("avatar-file").addEventListener("change", (event) => {
+    event.stopPropagation();
+    void chooseAvatar(event);
+  });
+  $("avatar-clear-btn").addEventListener("click", () => void clearOwnAvatar());
+  const avatarSyncBtn = $("avatar-sync-btn");
+  if (avatarSyncBtn) avatarSyncBtn.addEventListener("click", (event) => void pushAvatar({ all: true }, event.currentTarget));
 
   document.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;

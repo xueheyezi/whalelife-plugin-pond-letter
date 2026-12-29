@@ -14,6 +14,7 @@ function normalizeLicense(value) {
   const text = String(value || "");
   if (/MIT-0/i.test(text)) return "MIT-0";
   if (/BSD-2-Clause/i.test(text)) return "BSD-2-Clause";
+  if (/BSD-3-Clause/i.test(text)) return "BSD-3-Clause";
   if (/\bMIT\b/i.test(text)) return "MIT";
   throw new Error(`尚未支持的第三方许可表达式：${text || "（缺失）"}`);
 }
@@ -48,15 +49,37 @@ const lines = [
   "",
 ];
 
-for (const license of ["MIT", "MIT-0", "BSD-2-Clause"]) {
+for (const license of ["MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause"]) {
   const group = groups.get(license);
   if (!group) continue;
   lines.push(`## ${license}`, "");
   for (const item of group.packages) {
     lines.push(`- \`${item.name}\` ${item.version}${item.copyright ? ` — ${item.copyright}` : ""}`);
   }
-  lines.push("", "```text", group.template, "```", "");
+  lines.push("", "```text", group.template.replace(/[ \t]+$/gm, ""), "```", "");
 }
 
-await writeFile(join(root, "THIRD_PARTY_NOTICES.md"), lines.join("\n"), "utf8");
-console.log("THIRD_PARTY_NOTICES.md 已更新");
+function appendLicense(title, text) {
+  lines.push("## " + title, "", "```text", text.trimEnd().replace(/[ \t]+$/gm, ""), "```", "");
+}
+
+// jpeg-js's package license does not cover the decoder's file-level notice.
+if (build.codecs.includes("jpeg-js/lib/decoder.js")) {
+  const decoder = await readFile(join(root, "node_modules/jpeg-js/lib/decoder.js"), "utf8");
+  const notice = decoder.match(/\/\*\s*(Copyright 2011 notmasteryet[\s\S]*?)\*\//)?.[1];
+  if (!notice?.includes("Apache License, Version 2.0")) throw new Error("请重新核对 jpeg-js 解码器许可");
+  appendLicense("jpeg-js/lib/decoder.js — Apache-2.0", notice);
+  appendLicense("Apache License 2.0", await readFile(join(root, "scripts/Apache-2.0.txt"), "utf8"));
+}
+if (build.codecs.includes("@dusrel/image-webp/codec/webp_dec.wasm")) {
+  // https://github.com/webmproject/libwebp/blob/v1.6.0/COPYING
+  appendLicense("libwebp 1.6.0 — BSD-3-Clause", await readFile(join(root, "scripts/libwebp-COPYING.txt"), "utf8"));
+}
+const notices = lines.join("\n").replace(/\r\n/g, "\n");
+const fileName = "THIRD_PARTY_NOTICES.md";
+if (import.meta.main) {
+  await writeFile(join(root, fileName), notices, "utf8");
+  console.log("THIRD_PARTY_NOTICES.md 已更新");
+} else if ((await readFile(join(root, fileName), "utf8")).replace(/\r\n/g, "\n") !== notices) {
+  throw new Error("发行声明有变化，请运行 node scripts/generate-notices.mjs 后重新构建");
+}

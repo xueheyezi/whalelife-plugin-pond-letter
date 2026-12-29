@@ -5,7 +5,7 @@
 
 import type { MailFetchCursor } from "./mail.ts";
 
-export type LetterKind = "letter" | "friend-request" | "friend-accept";
+export type LetterKind = "letter" | "friend-request" | "friend-accept" | "avatar-update";
 
 export interface PondMember {
   code: string;
@@ -20,6 +20,14 @@ export interface Friend {
   remark?: string;
   publicKey: string;
   addedAt: string;
+  /** Raster avatar exchanged during the friend handshake or refreshed by an avatar-update letter, "mime:base64". Never trusted blindly. */
+  avatar?: string;
+  /** Signed letter timestamp, independent of the bounded letter ID history. */
+  avatarSentAt?: string;
+  /** One signed reply to our request may still be in flight after crossed requests. */
+  pendingAcceptFor?: string;
+  /** A crossed confirmation may arrive before the sender's original request. */
+  pendingRequestId?: string;
   /** null = follow the global auto-send setting. */
   autoSend: boolean | null;
 }
@@ -213,12 +221,16 @@ export type RequestStatus = "pending" | "accepted" | "rejected";
 
 export interface FriendRequest {
   id: string;
+  letterId?: string;
   direction: "in" | "out";
   email: string;
   code: string;
   name: string;
   publicKey: string;
   note?: string;
+  /** Avatar attached to the request letter, if it passed validation. */
+  avatar?: string;
+  avatarSentAt?: string;
   createdAt: string;
   status: RequestStatus;
 }
@@ -300,6 +312,8 @@ export interface Settings {
   email: string;
   displayName: string;
   authCode: string;
+  /** Owner's own avatar (validated raster), sent in friend handshakes. */
+  avatar?: string;
   wake: WakeSettings;
   pollIntervalMinutes: number;
   autonomousReplyDelaySeconds: number;
@@ -325,6 +339,7 @@ export interface State {
   processedLetterIds: string[];
   globalAutoSend: boolean;
   outgoingRequests: {
+    letterId?: string;
     email: string;
     code: string;
     name: string;
@@ -407,6 +422,7 @@ export interface PublicState {
     email: string;
     displayName: string;
     hasAuthCode: boolean;
+    avatar?: string;
     wake: WakeSettings;
     globalAutoSend: boolean;
     pollIntervalMinutes: number;

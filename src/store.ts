@@ -4,6 +4,7 @@
  */
 
 import type { Context } from "whalelife";
+import { tryValidateAvatar } from "./avatar.ts";
 import { validateSanctionList } from "./moderation.ts";
 import { defaultSettings, defaultWakeSettings, emptyMemory, emptyState } from "./types.ts";
 import { isEmail, localDayKey } from "./util.ts";
@@ -78,6 +79,10 @@ function normalizeSettings(raw: unknown): Settings {
     email: typeof raw.email === "string" ? raw.email.trim().toLowerCase() : "",
     displayName: typeof raw.displayName === "string" ? raw.displayName.trim() : "",
     authCode: typeof raw.authCode === "string" ? raw.authCode : "",
+    ...((): { avatar?: string } => {
+      const avatar = tryValidateAvatar(raw.avatar);
+      return avatar ? { avatar } : {};
+    })(),
     wake: normalizeWake(raw.wake),
     pollIntervalMinutes:
       typeof raw.pollIntervalMinutes === "number" && Number.isFinite(raw.pollIntervalMinutes)
@@ -414,9 +419,18 @@ function normalizeState(raw: unknown): State {
     ? { uidValidity: raw.mailCursor.uidValidity, lastUid: raw.mailCursor.lastUid }
     : undefined;
   const blocked = array<string>(raw.blocked).filter((item) => typeof item === "string");
+  // Avatars come from other people's mail; re-validate on every load so a hand-edited
+  // or older state file can never feed something scriptable back to the page.
+  const withCleanAvatar = <T>(item: T): T => {
+    const record = item as { avatar?: string };
+    const avatar = tryValidateAvatar(record.avatar);
+    const copy = { ...record };
+    delete copy.avatar;
+    return (avatar ? { ...copy, avatar } : copy) as T;
+  };
   return {
     version: 1,
-    friends: array(raw.friends),
+    friends: array<State["friends"][number]>(raw.friends).filter(isRecord).map(withCleanAvatar),
     ponds: array(raw.ponds),
     letters: array(raw.letters),
     compositions: array(raw.compositions).filter((item): item is State["compositions"][number] =>
@@ -424,7 +438,7 @@ function normalizeState(raw: unknown): State {
       typeof item.updatedAt === "string" && Number.isSafeInteger(item.revision) &&
       (item.toType === "friend" || item.toType === "pond" || item.toType === "members")),
     drafts: array(raw.drafts),
-    friendRequests: array(raw.friendRequests),
+    friendRequests: array<State["friendRequests"][number]>(raw.friendRequests).filter(isRecord).map(withCleanAvatar),
     blocked,
     blockedContacts: normalizeBlockedContacts(raw.blockedContacts, blocked),
     sanctionCenter: normalizeSanctionCenter(raw.sanctionCenter),
@@ -432,7 +446,7 @@ function normalizeState(raw: unknown): State {
     processedMessageIds: array<string>(raw.processedMessageIds).filter((item) => typeof item === "string"),
     processedLetterIds: array<string>(raw.processedLetterIds).filter((item) => typeof item === "string"),
     globalAutoSend: raw.globalAutoSend === true,
-    outgoingRequests: array(raw.outgoingRequests),
+    outgoingRequests: array<State["outgoingRequests"][number]>(raw.outgoingRequests).filter(isRecord).map(withCleanAvatar),
     audit: array(raw.audit),
     wakeLog: array<string>(raw.wakeLog).filter((item) => typeof item === "string"),
     pendingWakeLetterIds: normalizePendingWakeLetterIds(raw.pendingWakeLetterIds, raw),

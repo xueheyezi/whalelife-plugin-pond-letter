@@ -117,6 +117,8 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
       displayName: body.displayName as string | undefined,
       authCode: body.authCode as string | undefined,
       clearAuthCode: body.clearAuthCode === true,
+      avatar:
+        body.avatar === null ? null : typeof body.avatar === "string" ? body.avatar : undefined,
       wake: body.wake as any,
       globalAutoSend: typeof body.globalAutoSend === "boolean" ? body.globalAutoSend : undefined,
       pollIntervalMinutes:
@@ -163,6 +165,15 @@ export async function registerWeb(ctx: Context, service: PondService): Promise<v
     if (action === "accept") sendJson(res, 200, { ok: true, state: await service.acceptFriendRequest(id) });
     else if (action === "reject") sendJson(res, 200, { ok: true, state: await service.rejectFriendRequest(id) });
     else throw new Error("未知的好友申请操作");
+  });
+
+  api("avatar-update", async (req, res) => {
+    const body = await readJson(req);
+    if (Object.keys(body).length !== 1 || (body.all !== true && typeof body.code !== "string")) {
+      throw new Error("请指定一个鱼友鱼码，或明确选择群发");
+    }
+    const result = await service.sendAvatarUpdate(typeof body.code === "string" ? body.code : { all: true });
+    sendJson(res, 200, { ok: true, ...result, state: await service.ownerState() });
   });
 
   api("friend", async (req, res) => {

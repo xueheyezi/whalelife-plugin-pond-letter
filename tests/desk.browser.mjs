@@ -296,6 +296,155 @@ test("建塘时跨搜索保留已选成员，群发可取消，二次确认后�
   assert.deepEqual([...transport.mailboxes.keys()].sort(), [peer.email, people[2].email].sort());
 });
 
+const avatarPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+
+async function uploadAvatar(page) {
+  const response = page.waitForResponse("**/api/settings");
+  await page.locator("#avatar-file").setInputFiles({
+    name: "fish.png", mimeType: "image/png", buffer: Buffer.from(avatarPng, "base64"),
+  });
+  assert.equal((await response).status(), 200);
+  await page.locator("#own-avatar-preview img").waitFor();
+  await page.locator("#settings-form:not([inert])").waitFor();
+}
+
+test("单独上传头像不标记设置修改，群发显式传 all，再上传保留其他未保存字段", async (t) => {
+  const { page } = await desk(t);
+  await page.locator("#nav-settings").click();
+  await uploadAvatar(page);
+  assert.equal(await page.locator("#settings-dirty").isVisible(), false);
+  const sent = page.waitForResponse("**/api/avatar-update");
+  await page.locator("#avatar-sync-btn").click();
+  const response = await sent;
+  assert.deepEqual(response.request().postDataJSON(), { all: true });
+  assert.equal((await response.json()).sent, people.length);
+  await page.locator("#set-name").fill("尚未保存");
+  await uploadAvatar(page);
+  assert.equal(await page.locator("#set-name").inputValue(), "尚未保存");
+  assert.equal(await page.locator("#settings-dirty").isVisible(), true);
+});
+
+test("投递后写入操作记录失败时，页面单独提示并列出成功鱼码，不重发", async (t) => {
+  const { page, files, transport } = await desk(t);
+  await page.locator("#nav-settings").click();
+  await uploadAvatar(page);
+  const save = files.config.save;
+  files.config.save = async (name, data) => {
+    if (name === "state.json") throw new Error("模拟写入失败");
+    await save(name, data);
+  };
+  const sent = page.waitForResponse("**/api/avatar-update");
+  await page.locator("#avatar-sync-btn").click();
+  const response = await sent;
+  assert.equal(response.status(), 200);
+  const data = await response.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.sent, people.length);
+  assert.deepEqual(data.failed, []);
+  const dialog = page.locator("#confirm-dialog[open]");
+  await dialog.waitFor();
+  const message = await dialog.innerText();
+  assert.match(message, /操作记录保存失败/);
+  assert.match(message, /已成功发送，请勿重复发送/);
+  for (const friend of people) {
+    assert.ok(message.includes(friend.code));
+    assert.equal(transport.mailboxes.get(friend.email).length, 1);
+  }
+  await dialog.getByRole("button", { name: "知道了" }).click();
+});
+
+test("清除授权码对话框关闭后仍能查看群发成功、失败名单和勿重发提示", async (t) => {
+  const { page, files, transport } = await desk(t);
+  await page.locator("#nav-settings").click();
+  await uploadAvatar(page);
+  transport.failNextSend = new Error("模拟投递失败");
+  const save = files.config.save;
+  files.config.save = async (name, data) => {
+    if (name === "state.json") throw new Error("模拟写入失败");
+    await save(name, data);
+  };
+  const held = Promise.withResolvers();
+  await page.route("**/api/avatar-update", async route => {
+    const response = await route.fetch();
+    held.resolve({ route, response });
+  });
+  await page.locator("#avatar-sync-btn").click();
+  const { route, response } = await held.promise;
+  const data = await response.json();
+  assert.equal(data.sent, people.length - 1);
+  assert.equal(data.failed.length, 1);
+  await page.locator("#clear-auth-btn").click();
+  const dialog = page.locator("#confirm-dialog[open]");
+  await dialog.waitFor();
+  const received = page.waitForResponse("**/api/avatar-update");
+  await route.fulfill({ response });
+  await (await received).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.match(await dialog.innerText(), /清除邮箱授权码/);
+  await dialog.locator('[value="cancel"]').click();
+  await dialog.getByText("头像发送结果").waitFor({ timeout: 3000 });
+  const message = await dialog.innerText();
+  assert.match(message, /已成功发送，请勿重复发送/);
+  assert.match(message, /发送失败/);
+  assert.ok(message.includes(data.failed[0].error));
+  for (const friend of people) {
+    assert.ok(message.includes(friend.code));
+    assert.equal(transport.mailboxes.get(friend.email)?.length ?? 0, data.delivered.includes(friend.code) ? 1 : 0);
+  }
+  await dialog.getByRole("button", { name: "知道了" }).click();
+});
+
+test("浏览器回退到 PNG 时按实际格式保存头像", async (t) => {
+  const { page, api } = await desk(t);
+  await page.locator("#nav-settings").click();
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback) {
+      original.call(this, callback, "image/png");
+    };
+  });
+  await uploadAvatar(page);
+  assert.match((await api("state")).state.settings.avatar, /^png:/);
+});
+
+test("移除头像时锁定表单，响应不覆盖最新的编辑状态", async (t) => {
+  const { page } = await desk(t);
+  await page.locator("#nav-settings").click();
+  await uploadAvatar(page);
+  const held = Promise.withResolvers();
+  await page.route("**/api/settings", (route) => { held.resolve(route); });
+  await page.locator("#avatar-clear-btn").click();
+  const route = await held.promise;
+  assert.equal(route.request().postDataJSON().avatar, null);
+  assert.equal(await page.locator("#settings-form").evaluate((form) => form.inert), true);
+  // Simulate an edit already queued when the lock was acquired.
+  await page.locator("#set-name").evaluate((input) => {
+    input.value = "新输入";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await route.continue();
+  await page.locator("#avatar-clear-btn").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#set-name").inputValue(), "新输入");
+  assert.equal(await page.locator("#settings-dirty").isVisible(), true);
+  assert.equal(await page.locator("#settings-form").evaluate((form) => form.inert), false);
+});
+
+test("无图鱼友不使用已拒绝申请的旧头像，待处理申请单独显示自己的头像", async (t) => {
+  const files = await mailboxFiles();
+  const request = { ...peer, direction: "in", createdAt: peer.addedAt, avatar: "png:" + avatarPng };
+  await files.config.save("state.json", {
+    version: 1, friends: [peer], friendRequests: [
+      { ...request, id: "old", status: "rejected" },
+      { ...request, ...people[1], id: "pending", status: "pending" },
+    ],
+  });
+  const { page } = await desk(t, 1230, 806, files);
+  await page.locator("#nav-friends").click();
+  assert.equal(await page.locator("#friends-list .avatar img").count(), 0);
+  assert.match(await page.locator("#friends-list .avatar").first().getAttribute("class"), /fish-\d/);
+  assert.equal(await page.locator("#friend-requests-in .avatar img").getAttribute("src"), "data:image/png;base64," + avatarPng);
+});
+
 test("设置按用途分区，修改跨页保留，隐藏字段错误能回到来源，清除授权可取消", async (t) => {
   const { page, shot, api, transport } = await desk(t);
   await page.locator("#nav-settings").click();

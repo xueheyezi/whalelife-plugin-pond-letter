@@ -14,7 +14,9 @@
     "build": "node scripts/build.mjs"
   },
   "dependencies": {
+    "@dusrel/image-webp": "1.0.1",
     "imapflow": "1.0.194",
+    "jpeg-js": "0.4.4",
     "mailparser": "3.7.4",
     "nodemailer": "6.10.1"
   },
